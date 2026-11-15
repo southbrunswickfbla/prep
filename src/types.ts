@@ -65,8 +65,11 @@ export type FlaggedQuestion = {
   choices: string[]; answer: number; explanation: string; flags: number; status: string; reasons: string[];
 };
 
-export type UsageDay = { date: string; labels: { label: string; calls: number; tokens: number; seconds: number }[] };
-export type AdminOverview = { events: EventSummary[]; flagged: FlaggedQuestion[]; target: number; aiReady: boolean; model: string; usage?: UsageDay[] };
+export type UsageDay = { date: string; labels: { label: string; calls: number; tokens: number; seconds: number }[]; models?: { model: string; calls: number; tokens: number }[] };
+export type ModelStatus = { model: string; strong: boolean; spent: boolean };
+export type ProviderStatus = { name: string; main: boolean; spent: boolean; studentText: boolean };
+export type AdminOverview = { events: EventSummary[]; flagged: FlaggedQuestion[]; target: number; aiReady: boolean; model: string; usage?: UsageDay[]; models?: ModelStatus[]; providers?: ProviderStatus[];
+  bank?: { have: number; want: number; eventsFull: number; events: number; budget: number; usedToday: number; focus?: boolean } };
 
 export type StudyNotes = { content: string; updated: string };
 

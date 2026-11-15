@@ -3,9 +3,9 @@ import { api, errorText } from '../lib/api';
 import { useData } from '../lib/data';
 import { LETTERS, plural } from '../lib/format';
 import { btn, External, Loading, Notice, PageHead } from '../components/Layout';
-import type { AdminOverview, EventSummary, ReadinessRow, Topic, UsageDay } from '../types';
+import type { AdminOverview, EventSummary, ModelStatus, ProviderStatus, ReadinessRow, Topic, UsageDay } from '../types';
 
-const input = 'cut-sm w-full bg-paper px-3 py-2.5 text-[15px] outline-none inset-ring-1 inset-ring-line focus:inset-ring-2 focus:inset-ring-gold';
+const input = 'w-full px-3 py-2.5 text-[15px]';
 
 function EventEditor({ ev, target, onChanged }: { ev: EventSummary; target: number; onChanged: () => Promise<void> }) {
   const [open, setOpen] = useState(false);
@@ -133,7 +133,7 @@ function EventEditor({ ev, target, onChanged }: { ev: EventSummary; target: numb
   );
 }
 
-function UsagePanel({ days }: { days: UsageDay[] }) {
+function UsagePanel({ days, models = [], providers = [] }: { days: UsageDay[]; models?: ModelStatus[]; providers?: ProviderStatus[] }) {
   const today = days[0];
   const total = (d: UsageDay) => d.labels.reduce((n, l) => n + l.tokens, 0);
   const calls = (d: UsageDay) => d.labels.reduce((n, l) => n + l.calls, 0);
@@ -155,6 +155,34 @@ function UsagePanel({ days }: { days: UsageDay[] }) {
             </li>
           ))}
         </ul>
+      )}
+      {providers.length > 0 && (
+        <div className="mt-5 flex flex-wrap gap-2">
+          {providers.map((p) => (
+            <span key={p.name} className={`cut-sm px-3 py-1.5 text-[13px] font-bold ${p.spent ? 'bg-bad-100 text-bad' : p.main ? 'bg-navy-900 text-white' : 'bg-navy-100 text-navy-900'}`}>
+              {p.name} {p.main ? '(main)' : '(backup)'}{p.spent ? ', used up today' : ''}
+            </span>
+          ))}
+        </div>
+      )}
+      {providers.some((p) => !p.studentText) && (
+        <p className="mt-2 text-[13px] text-ink-2">Transcripts never go to Gemini.</p>
+      )}
+      {models.length > 0 && (
+        <div className="mt-5">
+          <h3 className="text-[13px] font-bold text-ink-2">Groq models</h3>
+          <ul className="mt-2 grid gap-2 sm:grid-cols-2">
+            {models.map((m) => {
+              const use = today.models?.find((x) => x.model === m.model);
+              return (
+                <li key={m.model} className={`cut-sm flex items-center justify-between gap-3 px-3 py-2 text-[14px] ${m.spent ? 'bg-bad-100' : 'bg-paper'}`}>
+                  <span className="min-w-0 truncate"><b className="text-navy-950">{m.model}</b>{m.strong ? <span className="ml-2 text-[12px] font-bold text-blue">scoring</span> : null}</span>
+                  <span className={`shrink-0 text-[13px] font-bold ${m.spent ? 'text-bad' : 'text-ink-2'}`}>{m.spent ? 'Used up today' : use ? `${fmt(use.tokens)} tokens` : 'Unused'}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
       <div className="mt-5 flex items-end gap-2" aria-label="Tokens per day, last 7 days">
         {[...days].reverse().map((d) => (
@@ -197,7 +225,7 @@ export function Admin() {
           // Google's AI is overloaded or rate-limited. Wait, then keep going, up to about 10 minutes of waiting.
           busyRounds++;
           if (busyRounds > 10) {
-            setFbla({ running: false, loaded, remaining: r.remaining, failed, error: 'Google’s AI has been busy for a while. The rest will keep loading on their own in the background, or click the button again later.' });
+            setFbla({ running: false, loaded, remaining: r.remaining, failed, error: 'AI busy. The rest will load in the background.' });
             break;
           }
           for (let s = 45; s > 0; s--) {
@@ -239,7 +267,7 @@ export function Admin() {
         setJudging({ ready: r.ready, total: r.total });
         if (r.daily) { setJLoad({ running: false, text: (r.message || 'Today’s AI limit is used up.') + ' The rest will load on their own.', tone: 'bad' }); return; }
         if (r.busy) {
-          if (++busyRounds > 10) { setJLoad({ running: false, text: 'The AI has been busy for a while. The rest will load on their own in the background.', tone: 'bad' }); return; }
+          if (++busyRounds > 10) { setJLoad({ running: false, text: 'AI busy. The rest will load in the background.', tone: 'bad' }); return; }
           for (let sec = 45; sec > 0; sec--) { setJLoad({ running: true, text: `The AI is busy. Trying again in ${sec} seconds…`, tone: 'gold' }); await new Promise((res) => setTimeout(res, 1000)); }
           continue;
         }
@@ -257,26 +285,35 @@ export function Admin() {
   useEffect(() => { api.admin.readiness().then(setReady).catch(() => setReady([])); }, []);
   const changed = useCallback(async () => { await load(); void refresh(); }, [load, refresh]);
 
-  if (data && !data.me.admin) return <Notice tone="bad">The Admin page is for officers. Ask the chapter’s tech officer to add your email to ADMIN_EMAILS.</Notice>;
+  if (data && !data.me.admin) return <Notice tone="bad">Officers only.</Notice>;
   if (error && !ov) return <Notice tone="bad">{error}</Notice>;
   if (!ov) return <Loading label="Loading admin tools…" />;
 
   return (
     <div className="animate-rise">
       <PageHead title="Admin" />
-      {!ov.aiReady && <div className="mb-6"><Notice tone="bad">The AI isn’t connected. Add GROQ_API_KEY (or XAI_API_KEY or GEMINI_API_KEY) in the Apps Script project’s Script properties.</Notice></div>}
+      {!ov.aiReady && <div className="mb-6"><Notice tone="bad">AI not connected. Add GROQ_API_KEY in Script properties.</Notice></div>}
       {ov.aiReady && <p className="mb-6 text-[14px] text-ink-2">AI model: <b>{ov.model}</b>. Bank target: {ov.target} questions per topic.</p>}
 
-      {ov.usage && <UsagePanel days={ov.usage} />}
+      {ov.usage && <UsagePanel days={ov.usage} models={ov.models} providers={ov.providers} />}
 
       <section className="cut bg-navy-900 p-6 text-white">
         <h2 className="font-semiwide text-xl font-extrabold text-gold">FBLA 2026–27 tests</h2>
-        <p className="mt-1 max-w-[70ch] text-[15px] text-navy-100">
-          All 45 events with a test, loaded from the official guidelines.
-        </p>
         <p className="mt-3 text-[14px] font-bold text-gold-300">
           {ov.events.filter((e) => e.guide && e.topics.length).length} of {ov.events.filter((e) => e.guide).length || 45} tests have their topics.
         </p>
+        {ov.bank && ov.bank.want > 0 && (
+          <div className="mt-4 max-w-xl">
+            <div className="flex justify-between text-[14px] font-bold text-navy-100">
+              <span>Question banks: {ov.bank.have.toLocaleString()} of {ov.bank.want.toLocaleString()}</span>
+              <span>{ov.bank.eventsFull} of {ov.bank.events} tests full</span>
+            </div>
+            <div className="mt-2 h-2 bg-white/15"><div className="h-full bg-gold" style={{ width: `${Math.round((ov.bank.have / ov.bank.want) * 100)}%` }} /></div>
+            <p className="mt-2 text-[13px] text-navy-200">
+              {ov.bank.have >= ov.bank.want ? 'All full.' : `Today: ${Math.round((ov.bank.usedToday / ov.bank.budget) * 100)}% of the daily budget.`}
+            </p>
+          </div>
+        )}
         <button className={`${btn.gold} mt-4`} disabled={!!fbla?.running} onClick={() => void loadAll()}>
           {fbla?.running ? 'Reading the guidelines…' : 'Load all tests from the guidelines'}
         </button>
@@ -284,12 +321,12 @@ export function Admin() {
           <div className="mt-4 grid gap-2">
             <Notice tone={fbla.error ? 'bad' : 'gold'}>
               {fbla.error || fbla.waiting || (fbla.running
-                ? `Read ${plural(fbla.loaded, 'event')} so far${fbla.remaining !== null ? `, ${fbla.remaining} to go` : ''}. This takes about 15 seconds per event. Keep this page open.`
-                : `Done. Read ${plural(fbla.loaded, 'event')}.${fbla.remaining ? ` ${fbla.remaining} still need topics; the timer will keep going in the background, or click the button again.` : ''}`)}
+                ? `Read ${plural(fbla.loaded, 'event')} so far${fbla.remaining !== null ? `, ${fbla.remaining} to go` : ''}. Keep this page open.`
+                : `Done. Read ${plural(fbla.loaded, 'event')}.${fbla.remaining ? ` ${fbla.remaining} left; they’ll load in the background.` : ''}`)}
             </Notice>
             {fbla.failed.length > 0 && (
               <Notice tone="bad">
-                {fbla.failed.map((f) => `${f.name}: ${f.error}`).join(' ')} Open those events below to try again or add topics by hand.
+                {fbla.failed.map((f) => `${f.name}: ${f.error}`).join(' ')}
               </Notice>
             )}
           </div>
@@ -298,9 +335,6 @@ export function Admin() {
 
       <section className="cut mt-6 bg-navy-900 p-6 text-white">
         <h2 className="font-semiwide text-xl font-extrabold text-gold">Presentations and role plays</h2>
-        <p className="mt-1 max-w-[70ch] text-[15px] text-navy-100">
-          Rating sheets and time limits for 44 events. Each also loads when first opened.
-        </p>
         {judging && <p className="mt-3 text-[14px] font-bold text-gold-300">{judging.ready} of {judging.total} rating sheets loaded.</p>}
         <button className={`${btn.gold} mt-4`} disabled={!!jLoad?.running} onClick={() => void loadAllJudging()}>
           {jLoad?.running ? 'Reading the rating sheets…' : 'Load all rating sheets'}
@@ -310,7 +344,7 @@ export function Admin() {
 
       <section className="cut mt-6 bg-white p-6">
         <h2 className="font-semiwide text-xl font-extrabold text-navy-950">Add other events</h2>
-        <p className="mt-1 text-[14px] text-ink-2">For events not in the 45. One per line.</p>
+        <p className="mt-1 text-[14px] text-ink-2">One per line.</p>
         <textarea className={`${input} mt-3 min-h-28`} value={names} onChange={(e) => setNames(e.target.value)} placeholder={'Event name'} />
         <button className={`${btn.navy} mt-3`} disabled={!!busy || !names.trim()} onClick={async () => {
           setBusy('add');
@@ -323,7 +357,7 @@ export function Admin() {
 
       <section className="mt-10">
         <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Chapter readiness</h2>
-        <p className="mt-1 text-[14px] text-ink-2">Chapter totals, no names.</p>
+        <p className="mt-1 text-[14px] text-ink-2">No names.</p>
         {!ready ? <Loading label="Adding up practice…" /> : ready.filter((r) => r.members > 0).length === 0 ? (
           <p className="mt-4 text-ink-2">Nobody has practiced yet.</p>
         ) : (

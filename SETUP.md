@@ -101,15 +101,19 @@ The 12 role play events have their own **Role plays** page. Their test round sta
 
 FBLA Prep is set up to stretch Groq's free allowance:
 
-- **Speech:** every recording is transcribed by Groq's Whisper, which also counts filler words and long pauses. Chrome's built-in speech-to-text isn't used.
-- **Two models:** light jobs (easy questions, study guides, scenarios, interruptions) use `openai/gpt-oss-20b` with low thinking. Scoring, hard questions, and reading guidelines use `openai/gpt-oss-120b`. Groq's limits are per model, so this roughly doubles what you can do.
-- **Questions:** the timer only fills events members have practiced (set `TOPUP_ALL` to `true` to fill all 45), writes 20 at a time, and stops at about 24 per topic. Drills only write questions when a topic runs out. After that, members see repeats, oldest first.
+- **Speech:** every recording is transcribed by Groq's Whisper, which also counts filler words and long pauses.
+- **More models, more room:** Groq's free limits are per model, so each model you list adds its own daily allowance. Set `GROQ_MODELS` to a comma list, strongest first, for example `openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b`. Scoring, hard questions, and reading guidelines use the first one (or `GROQ_STRONG_MODELS`). Light jobs take turns on the others. A model that hits its daily limit is skipped until it resets. Run `testModels` in Apps Script after changing the list to check each one works.
+- **Questions fill on their own:** every 10 minutes the timer writes questions for every test, without anyone clicking anything. Events members have practiced and any listed in `PRIORITY_EVENTS` (comma-separated names) go first, then the rest, evenly. Easy and medium questions are written together on a light model; hard ones on the strong model. It stops at about 24 per topic and spends at most `TOPUP_DAILY_TOKENS` (default 400,000) a day, so members keep enough AI for practice. Filling all 45 takes about a week. Drills only write questions when a topic runs out; after that, members see repeats, oldest first.
 - **Reuse:** role play scenarios and practice prompts are saved in the **Pool** tab and reused. A member gets a new scenario only after doing every saved one.
+- **Backup provider:** when every Groq model is used up for the day, the backend switches to Gemini (if `GEMINI_API_KEY` is set) until Groq resets. Set the order with `AI_PROVIDERS` (default `groq, gemini, xai`). Gemini's free tier may use what it's sent to improve Google's products, so presentation and role play transcripts are never sent to it unless you set `GEMINI_STUDENT_TEXT` to `true`. Those features pause until Groq resets instead.
 - **See where it goes:** the Admin page shows today's AI use by feature and the last 7 days.
 
-## Staying signed in
+## 8. Rating sheets
 
-Google's sign-in token only lasts an hour. The website saves it on the device and asks Google for a fresh one a few minutes before it runs out, and whenever the tab comes back into view. For a member who has signed in before, Google does this without a click, so members stay signed in until they click **Sign out**. If Google can't renew quietly on a device, the member sees Google's one-tap prompt, or the sign-in page if that's dismissed. No backend change is needed for this.
+- Every presentation and role play event's rating sheet loads on the timer, three per run.
+- To load all missing ones right away, run **loadRatingSheets** in Apps Script. The log shows OK or FAIL for each.
+- Running **setup** retries any that failed before.
+- **Members stay signed in for 30 days** on their own device. Deleting the `SESSION_SECRET` script property signs everyone out.
 
 ## Try it locally
 

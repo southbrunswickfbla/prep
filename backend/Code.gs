@@ -1,5 +1,5 @@
 /**
- * SBHS FBLA Prep — backend (Google Apps Script), v3.2
+ * SBHS FBLA Prep — backend (Google Apps Script), v4.0
  *
  * Paste this into the Apps Script project attached to the "FBLA Prep Data" Google Sheet,
  * save, then run setup() once. Full steps are in SETUP.md.
@@ -16,7 +16,9 @@
  *  GROQ_API_KEY          Groq (console.groq.com). Default model openai/gpt-oss-120b, falling back to openai/gpt-oss-20b.
  *  XAI_API_KEY           xAI Grok (console.x.ai). Set XAI_MODEL to a model name from the xAI console.
  *  GEMINI_API_KEY        Google Gemini (aistudio.google.com).
- *  AI_PROVIDER           optional: "groq", "xai", or "gemini". Default: the first key that's set, in that order.
+ *  AI_PROVIDERS          optional order to try providers in, default "groq, gemini, xai". When one runs out for the day, the next takes over.
+ *  GEMINI_STUDENT_TEXT   default false: presentation transcripts are never sent to the Gemini backup (its free tier may use
+ *                        what it's sent to improve Google's products). Set "true" to allow it.
  *  GROQ_MODEL, GROQ_FALLBACK_MODEL, XAI_MODEL, GEMINI_MODEL, GEMINI_FALLBACK_MODEL: optional model names.
  *  Reading the guidelines PDFs needs the Drive API service: in the editor, Services (+) → Drive API → Add.
  *  ADMIN_EMAILS          comma-separated officer emails that can use the Admin page.
@@ -26,8 +28,14 @@
  *  MEMBER_SHEET_TAB      default "Attendance".
  *  GEMINI_MODEL          default "gemini-flash-latest". Any free-tier text model from AI Studio works.
  *  BANK_TARGET           default 24 questions per topic (8 at each difficulty), more for events with few topics.
- *  TOPUP_ALL             default false: the timer only fills events members have practiced. "true" fills all 45.
- *  GROQ_FAST_MODEL       default openai/gpt-oss-20b. Used for light jobs (easy questions, study guides, scenarios).
+ *  TOPUP_ALL             default true: the timer fills every event on its own. "false" fills only practiced and priority events.
+ *  PRIORITY_EVENTS       optional comma list of event names to fill first (for example the RCE tests with the most sign-ups).
+ *  TOPUP_DAILY_TOKENS    default 400000: the most the timer spends per day, so members keep enough AI for practice.
+ *  FILL_HARD_LAST        default true: fill easy and medium questions for every test before any hard (NLC) ones.
+ *                        allows 800,000 tokens a day for questions.
+ *  GROQ_MODELS           optional comma list of Groq models to rotate through, strongest first, like
+ *                        "openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b". Each has its own free daily limit.
+ *  GROQ_STRONG_MODELS    optional comma list of models trusted with scoring and hard questions. Default: the first in GROQ_MODELS.
  *  FULL_TEST_SIZE        default 100.   FULL_TEST_MINUTES   default 50.
  *  FLAG_HIDE_AT          default 2 reports before a question is hidden.
  *  TOPUP_BATCHES_PER_RUN default 2 (each batch is one AI call of up to 10 questions).
@@ -35,7 +43,7 @@
  *  AI_MIN_GAP_MS        default 6000. Minimum time between AI calls, to stay under the free per-minute limit.
  */
 
-const VERSION = 'v3.2';
+const VERSION = 'v4.0';
 const DEFAULT_MODEL = 'gemini-flash-latest';
 
 const TABS = {
@@ -82,8 +90,11 @@ function doPost(e) {
     return reply({ ok: false, code: 'bad_request', error: 'The request couldn’t be read.' });
   }
   try {
-    const user = verifyUser(body.idToken);
-    return reply({ ok: true, data: route(String(body.action || ''), body, user) });
+    const who = body.session ? fromSession(String(body.session)) : { user: verifyUser(body.idToken), issued: 0 };
+    const data = route(String(body.action || ''), body, who.user);
+    // Hand back a fresh 30-day sign-in after a Google sign-in, and about once a day after that.
+    const renew = !who.issued || Date.now() - who.issued > 86400000 ? makeSession(who.user) : undefined;
+    return reply({ ok: true, data: data, session: renew });
   } catch (err) {
     const code = err && err.appCode;
     if (!code) console.error((err && err.stack) || err);
@@ -190,6 +201,37 @@ function verifyUser(idToken) {
   const ttl = Math.max(60, Math.min(3000, Number(t.exp) - Math.floor(Date.now() / 1000) - 30));
   cache.put(key, JSON.stringify(user), ttl);
   return user;
+}
+
+/* ---------- Staying signed in ----------
+ * Google's sign-in tokens only last an hour. After checking one, the backend signs its own token (HMAC with a
+ * secret kept in Script properties) that lasts SESSION_DAYS (default 30) and renews as the member uses the site.
+ * Deleting SESSION_SECRET signs everyone out. */
+function sessionSecret() {
+  const props = PropertiesService.getScriptProperties();
+  let secret = props.getProperty('SESSION_SECRET');
+  if (!secret) { secret = Utilities.getUuid() + Utilities.getUuid(); props.setProperty('SESSION_SECRET', secret); }
+  return secret;
+}
+function sign(text) { return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(text, sessionSecret())); }
+function makeSession(user) {
+  const payload = Utilities.base64EncodeWebSafe(JSON.stringify({ e: user.email, n: user.name, p: user.picture, i: Date.now(), x: Date.now() + num('SESSION_DAYS', 30) * 86400000 }));
+  return payload + '.' + sign(payload);
+}
+function fromSession(token) {
+  const parts = token.split('.');
+  if (parts.length !== 2 || sign(parts[0]) !== parts[1]) throw fail('auth', 'Please sign in again.');
+  let d = null;
+  try { d = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0])).getDataAsString()); } catch (_) { d = null; }
+  if (!d || !d.e || Number(d.x) < Date.now()) throw fail('auth', 'Your sign-in expired. Sign in again.');
+  const email = String(d.e).toLowerCase();
+  const domain = email.split('@')[1] || '';
+  const allowed = list('ALLOWED_DOMAINS', 'sbstudents.org,sbschools.org');
+  if (allowed.indexOf(domain) < 0) throw fail('auth', 'Please sign in again.');
+  const admin = list('ADMIN_EMAILS', '').indexOf(email) >= 0;
+  const staff = domain === String(prop('STAFF_DOMAIN', 'sbschools.org')).toLowerCase();
+  if (!admin && !staff && !isMember(email)) throw fail('not_member', 'FBLA Prep is for South Brunswick FBLA members. If you just joined, ask an officer to add you to the membership sheet.');
+  return { user: { email: email, name: String(d.n || email.split('@')[0]), picture: String(d.p || ''), admin: admin, staff: staff }, issued: Number(d.i) || 0 };
 }
 
 /** When MEMBER_SHEET_ID is set, students must be on the membership sheet (school emails are student IDs). */
@@ -660,42 +702,76 @@ function flagQuestion(user, questionId, reason) {
 
 /* ---------- Choosing an AI provider ---------- */
 
-function aiProvider() {
-  const want = String(prop('AI_PROVIDER', '')).toLowerCase();
-  const has = { groq: !!prop('GROQ_API_KEY', ''), xai: !!prop('XAI_API_KEY', ''), gemini: !!prop('GEMINI_API_KEY', '') };
-  if (want && has[want]) return want;
-  if (has.groq) return 'groq';
-  if (has.xai) return 'xai';
-  if (has.gemini) return 'gemini';
-  return '';
+/**
+ * Every AI provider with a key, in the order to try them. When one runs out for the day, the next takes over.
+ * AI_PROVIDERS can set the order (default "groq, gemini, xai"); AI_PROVIDER, if set, always goes first.
+ */
+function aiProviders() {
+  const has = { groq: !!prop('GROQ_API_KEY', ''), xai: !!(prop('XAI_API_KEY', '') && prop('XAI_MODEL', '')), gemini: !!prop('GEMINI_API_KEY', '') };
+  const first = String(prop('AI_PROVIDER', '')).toLowerCase();
+  const order = (first ? [first] : []).concat(splitList(prop('AI_PROVIDERS', 'groq, gemini, xai')).map(function (x) { return x.toLowerCase(); }), ['groq', 'gemini', 'xai']);
+  return order.filter(function (p, i) { return has[p] && order.indexOf(p) === i; });
 }
+function aiProvider() { return aiProviders()[0] || ''; }
 function aiModelLabel() {
-  const p = aiProvider();
-  if (p === 'groq') return 'Groq: ' + prop('GROQ_MODEL', 'openai/gpt-oss-120b');
-  if (p === 'xai') return 'xAI Grok: ' + prop('XAI_MODEL', '(set XAI_MODEL)');
-  if (p === 'gemini') return 'Gemini: ' + prop('GEMINI_MODEL', DEFAULT_MODEL);
-  return 'none';
+  return aiProviders().map(function (p) {
+    if (p === 'groq') return 'Groq (' + groqModels().join(', ') + ')';
+    if (p === 'xai') return 'xAI Grok (' + prop('XAI_MODEL', '') + ')';
+    return 'Gemini (' + prop('GEMINI_MODEL', DEFAULT_MODEL) + ')';
+  }).join(', then ') || 'none';
 }
 
+/* Gemini's free quota resets at midnight Pacific. A used-up Gemini is skipped until then (rechecked every 6 hours at most). */
+function geminiSpent() { return !!CacheService.getScriptCache().get('gemini_spent'); }
+function markGeminiSpent() {
+  const now = new Date();
+  const hourPT = Number(Utilities.formatDate(now, 'America/Los_Angeles', 'H'));
+  const minPT = Number(Utilities.formatDate(now, 'America/Los_Angeles', 'm'));
+  const secsLeft = Math.max(60, (24 - hourPT) * 3600 - minPT * 60);
+  CacheService.getScriptCache().put('gemini_spent', '1', Math.min(21600, secsLeft));
+}
+/** Whether students' own words (presentation transcripts) may go to the Gemini backup. Off by default. */
+function studentTextToGemini() { return String(prop('GEMINI_STUDENT_TEXT', 'false')).toLowerCase() === 'true'; }
+
 /**
- * Sends a prompt to whichever AI is set up and returns the parsed JSON reply.
+ * Sends a prompt to the AI and returns the parsed JSON reply, trying each provider in turn.
  * input is a string, or (Gemini only) a list of parts that can include a PDF.
  * schema is a Gemini-style schema; for other providers it becomes a JSON Schema.
+ * opts: heavy (needs the strongest model), label (for the usage tally), maxTokens, student (contains students' words).
  */
 function aiCall(input, schema, temperature, opts) {
   opts = opts || {};
-  const p = aiProvider();
-  if (!p) throw fail('ai', 'The AI isn’t connected yet. Add GROQ_API_KEY (or XAI_API_KEY or GEMINI_API_KEY) in Script properties.');
-  if (p === 'gemini') { const out = gemini(input, schema, temperature); recordUsage(opts.label || 'other', 0); return out; }
+  const chain = aiProviders().filter(function (p) {
+    if (p !== 'gemini') return true;
+    if (opts.student && !studentTextToGemini()) return false; // free-tier Gemini may use what it's sent to improve Google's products
+    return !geminiSpent();
+  });
+  if (!aiProviders().length) throw fail('ai', 'The AI isn’t connected yet. Add GROQ_API_KEY (or GEMINI_API_KEY) in Script properties.');
+  if (!chain.length) throw fail('ai_limit', 'Today’s free AI limits are used up. Questions already written still work.');
   const text = typeof input === 'string' ? input : (input || []).map(function (x) { return x.text || ''; }).join('\n');
-  return openAiCompatCall(p, text, schema, temperature, opts);
+  let busy = null, spent = null, other = null;
+  for (let i = 0; i < chain.length; i++) {
+    const p = chain[i];
+    try {
+      return p === 'gemini' ? gemini(input, schema, temperature, opts) : openAiCompatCall(p, text, schema, temperature, opts);
+    } catch (err) {
+      if (p === 'gemini' && err.appCode === 'ai_limit') markGeminiSpent();
+      if (err.appCode === 'ai_busy') { busy = busy || err; continue; }
+      if (err.appCode === 'ai_limit') { spent = spent || err; continue; }
+      if (err.appCode === 'ai' || err.appCode === 'ai_model') { other = other || err; continue; }
+      throw err;
+    }
+  }
+  if (busy) throw busy;
+  if (spent) throw fail('ai_limit', chain.length > 1 ? 'Today’s free AI limits are used up. More is available after ' + groqResetTime() + ' Eastern. Questions already written still work.' : spent.message);
+  throw other || fail('ai', 'The AI didn’t answer. Try again.');
 }
 
 /* ---------- Usage tracking, so officers can see where credits go ---------- */
 
 function usageKey(d) { return 'usage:' + Utilities.formatDate(d || new Date(), 'America/New_York', 'yyyy-MM-dd'); }
 /** Adds one call (and its tokens or audio seconds) to today's tally. Approximate: good enough to see trends. */
-function recordUsage(label, tokens, seconds) {
+function recordUsage(label, tokens, seconds, model) {
   try {
     const props = PropertiesService.getScriptProperties();
     const key = usageKey();
@@ -705,6 +781,12 @@ function recordUsage(label, tokens, seconds) {
     r.calls++;
     r.tokens += Math.max(0, Math.round(tokens || 0));
     r.seconds += Math.max(0, Math.round(seconds || 0));
+    if (model) {
+      const ms = u.__models || (u.__models = {});
+      const m = ms[model] || (ms[model] = { calls: 0, tokens: 0 });
+      m.calls++;
+      m.tokens += Math.max(0, Math.round(tokens || 0));
+    }
     props.setProperty(key, JSON.stringify(u));
   } catch (_) { /* tracking never blocks the real work */ }
 }
@@ -715,9 +797,10 @@ function usageReport() {
     const d = new Date(Date.now() - i * 86400000);
     let u = {};
     try { u = JSON.parse(props.getProperty(usageKey(d)) || '{}'); } catch (_) { u = {}; }
-    const labels = Object.keys(u).map(function (k) { return { label: k, calls: u[k].calls || 0, tokens: u[k].tokens || 0, seconds: u[k].seconds || 0 }; })
+    const labels = Object.keys(u).filter(function (k) { return k !== '__models'; }).map(function (k) { return { label: k, calls: u[k].calls || 0, tokens: u[k].tokens || 0, seconds: u[k].seconds || 0 }; })
       .sort(function (a, b) { return b.tokens - a.tokens || b.calls - a.calls; });
-    days.push({ date: Utilities.formatDate(d, 'America/New_York', 'yyyy-MM-dd'), labels: labels });
+    const models = Object.keys(u.__models || {}).map(function (k) { return { model: k, calls: u.__models[k].calls || 0, tokens: u.__models[k].tokens || 0 }; });
+    days.push({ date: Utilities.formatDate(d, 'America/New_York', 'yyyy-MM-dd'), labels: labels, models: models });
   }
   // Old days fall off after two weeks.
   try {
@@ -728,55 +811,170 @@ function usageReport() {
 }
 
 /** Groq and xAI both use the OpenAI chat format. */
+/* ---------- Groq model list and rotation ---------- */
+
+/** When Groq's daily limits reset (midnight UTC), in Eastern time. */
+function groqResetTime() { const next = new Date(); next.setUTCHours(24, 0, 0, 0); return Utilities.formatDate(next, 'America/New_York', 'h a'); }
+function allSpentMessage() {
+  return 'Every Groq model’s free limit is used up for today. It resets at ' + groqResetTime() + ' Eastern. Questions already written still work.';
+}
+function splitList(v) { return String(v || '').split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x && x !== 'none'; }); }
+
+/** Every Groq model to use, strongest first. GROQ_MODELS overrides; otherwise GROQ_MODEL and GROQ_FAST_MODEL. */
+function groqModels() {
+  const listed = splitList(prop('GROQ_MODELS', ''));
+  const models = listed.length ? listed : [prop('GROQ_MODEL', 'openai/gpt-oss-120b'), prop('GROQ_FAST_MODEL', prop('GROQ_FALLBACK_MODEL', 'openai/gpt-oss-20b'))];
+  return models.filter(function (m, i, a) { return m && a.indexOf(m) === i; });
+}
+/** Models trusted with scoring, hard questions, and reading guidelines. Default: the first one listed. */
+function groqStrong(models) {
+  const listed = splitList(prop('GROQ_STRONG_MODELS', ''));
+  const strong = (listed.length ? listed : [models[0]]).filter(function (m) { return models.indexOf(m) >= 0; });
+  return strong.length ? strong : [models[0]];
+}
+
+/* Models that hit their daily limit are skipped until Groq's day resets (midnight UTC). */
+function spentKey() { return 'spent:' + new Date().toISOString().slice(0, 10); }
+function spentToday() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty(spentKey()) || '[]'); } catch (_) { return []; }
+}
+function markSpent(model) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const list = spentToday();
+    if (list.indexOf(model) < 0) { list.push(model); props.setProperty(spentKey(), JSON.stringify(list)); }
+    props.getKeys().forEach(function (k) { if (k.indexOf('spent:') === 0 && k !== spentKey()) props.deleteProperty(k); });
+  } catch (_) { /* fine */ }
+}
+
+/**
+ * The order to try models in. Heavy jobs: strong models first. Light jobs: the other models first, taking
+ * turns so no single model's allowance drains, and strong models last. Used-up models are left out.
+ */
+function modelOrder(heavy) {
+  const all = groqModels();
+  const strong = groqStrong(all);
+  const spent = spentToday();
+  const light = all.filter(function (m) { return strong.indexOf(m) < 0; });
+  let lightTurn = light;
+  if (light.length > 1) {
+    const cache = CacheService.getScriptCache();
+    const turn = (Number(cache.get('model_turn')) || 0) + 1;
+    cache.put('model_turn', String(turn % 1000), 21600);
+    lightTurn = light.slice(turn % light.length).concat(light.slice(0, turn % light.length));
+  }
+  const order = heavy ? strong.concat(light) : lightTurn.concat(strong);
+  const usable = order.filter(function (m) { return spent.indexOf(m) < 0; });
+  return usable;
+}
+
 function openAiCompatCall(provider, text, schema, temperature, opts) {
   opts = opts || {};
-  // Heavy jobs (scoring, hard questions, reading guidelines) go to the big model first; light jobs to the fast one.
-  // Groq's limits are per model, so splitting the work stretches the free allowance.
-  const big = prop('GROQ_MODEL', 'openai/gpt-oss-120b');
-  const fast = prop('GROQ_FAST_MODEL', prop('GROQ_FALLBACK_MODEL', 'openai/gpt-oss-20b'));
   const cfg = provider === 'groq'
-    ? { url: 'https://api.groq.com/openai/v1/chat/completions', key: prop('GROQ_API_KEY', ''), models: opts.heavy ? [big, fast] : [fast, big], name: 'Groq' }
+    ? { url: 'https://api.groq.com/openai/v1/chat/completions', key: prop('GROQ_API_KEY', ''), models: modelOrder(!!opts.heavy), name: 'Groq' }
     : { url: 'https://api.x.ai/v1/chat/completions', key: prop('XAI_API_KEY', ''), models: [prop('XAI_MODEL', '')], name: 'xAI' };
   cfg.opts = opts;
   const models = cfg.models.filter(function (m, i, a) { return m && m !== 'none' && a.indexOf(m) === i; });
-  if (!models.length) throw fail('ai', 'Set XAI_MODEL in Script properties to a model name from the xAI console.');
+  if (!models.length) {
+    if (provider === 'groq') throw fail('ai_limit', allSpentMessage());
+    throw fail('ai', 'Set XAI_MODEL in Script properties to a model name from the xAI console.');
+  }
   const wrapped = schema && String(schema.type).toUpperCase() === 'ARRAY';
   const jsonSchema = schema ? toJsonSchema(wrapped ? { type: 'OBJECT', properties: { items: schema }, required: ['items'] } : schema) : null;
   const prompt = text + (wrapped ? '\n\nReturn a JSON object with one key, "items", holding the array.' : '') + '\n\nReply with JSON only.';
-  let lastBusy = null, lastLimit = null;
+  let lastBusy = null, lastLimit = null, lastOther = null;
   for (let m = 0; m < models.length; m++) {
+    const isLast = m === models.length - 1;
     try {
-      const out = openAiCompatOnce(cfg, models[m], prompt, jsonSchema, temperature);
+      const out = openAiCompatOnce(cfg, models[m], prompt, jsonSchema, temperature, !isLast);
       if (wrapped) return out && Array.isArray(out.items) ? out.items : (Array.isArray(out) ? out : (out && Array.isArray(out.questions) ? out.questions : []));
       return out;
     } catch (err) {
-      // Groq's limits are per model, so a busy or used-up model can fall back to the next one.
-      if (err.appCode === 'ai_limit') { lastLimit = err; continue; }
-      if (err.appCode === 'ai_busy' || err.appCode === 'ai_fallback_missing') { lastBusy = err; continue; }
+      // Limits are per model: a used-up, busy, or incompatible model just passes the job to the next one.
+      if (err.appCode === 'ai_limit') { if (provider === 'groq') markSpent(models[m]); lastLimit = err; continue; }
+      if (err.appCode === 'ai_busy') { lastBusy = err; continue; }
+      if (err.appCode === 'ai_model') { lastOther = err; continue; }
       throw err;
     }
   }
-  if (lastLimit && !lastBusy) throw lastLimit;
-  throw lastBusy && lastBusy.appCode === 'ai_busy' ? lastBusy : (lastLimit || fail('ai_busy', cfg.name + ' is busy right now. Try again in a few minutes.'));
+  if (lastBusy) throw lastBusy;
+  if (lastLimit) throw fail('ai_limit', allSpentMessage());
+  throw lastOther || fail('ai_busy', cfg.name + ' is busy right now. Try again in a few minutes.');
 }
 
-function openAiCompatOnce(cfg, model, prompt, jsonSchema, temperature) {
+/** One model. With moveOn set, a per-minute limit hands the job to the next model right away instead of waiting. */
+/* Some models (Qwen especially) slip into Chinese. Lists keep their clean items; anything else is redone by the next model. */
+const FOREIGN = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff]/;
+function hasForeign(v) { return FOREIGN.test(typeof v === 'string' ? v : JSON.stringify(v)); }
+function englishOnly(out, model) {
+  if (!hasForeign(out)) return out;
+  const strike = function () {
+    const cache = CacheService.getScriptCache();
+    const n = (Number(cache.get('foreign_' + model)) || 0) + 1;
+    cache.put('foreign_' + model, String(n), 21600);
+    if (n >= 3) { console.warn(model + ' keeps answering in other languages; skipping it for today.'); markSpent(model); }
+  };
+  const listKey = out && Array.isArray(out.items) ? 'items' : out && Array.isArray(out.questions) ? 'questions' : out && Array.isArray(out.topics) ? 'topics' : '';
+  if (Array.isArray(out) || listKey) {
+    const arr = Array.isArray(out) ? out : out[listKey];
+    const clean = arr.filter(function (x) { return !hasForeign(x); });
+    if (clean.length >= Math.ceil(arr.length / 2)) {
+      if (clean.length < arr.length) strike();
+      if (Array.isArray(out)) return clean;
+      const copy = Object.assign({}, out); copy[listKey] = clean;
+      if (!hasForeign(copy)) return copy;
+    }
+  }
+  strike();
+  throw fail('ai_model', model + ' replied in another language.');
+}
+
+/** Run by setup: removes any saved AI text that slipped into another language, so it gets rewritten in English. */
+function cleanForeignText() {
+  let removed = 0;
+  withLock(function () {
+    readAll('Questions').forEach(function (r) {
+      if (r.status !== 'deleted' && hasForeign([r.stem, r.choices, r.explanation].join(' '))) { r.status = 'deleted'; writeRow('Questions', r._row, r); removed++; }
+    });
+    readAll('Pool').forEach(function (r) { if (r.type !== 'removed' && hasForeign(r.json)) { r.type = 'removed'; writeRow('Pool', r._row, r); removed++; } });
+    readAll('Notes').forEach(function (r) { if (hasForeign(r.content)) { r.content = ''; writeRow('Notes', r._row, r); removed++; } });
+  });
+  return removed;
+}
+
+/** Rough token count for a piece of text (about 3.5 characters per token for English). */
+function estimateTokens(text) { return Math.ceil(String(text || '').length / 3.5) + 20; }
+
+function openAiCompatOnce(cfg, model, prompt, jsonSchema, temperature, moveOn) {
   let format = jsonSchema ? 'schema' : 'object';
+  let thinking = true;
+  // Groq counts the reply length asked for against its per-minute token limit (8,000 on the free tier),
+  // so ask for no more than what fits after the prompt. Asking for more gets the request rejected outright.
+  const system = 'You write accurate study material and practice questions for FBLA high school competitive events. Write in English only: never use Chinese, Japanese, Korean, or any other non-English characters. Always reply with valid JSON only.';
+  const tpm = cfg.name === 'Groq' ? num('GROQ_TPM', 8000) : 0;
+  const inputTokens = estimateTokens(system + prompt + (jsonSchema ? JSON.stringify(jsonSchema) : ''));
+  let maxOut = (cfg.opts && cfg.opts.maxTokens) || 6000;
+  if (tpm) {
+    const room = tpm - inputTokens - 400;
+    if (room < 300) throw fail('ai_model', 'That request is too long for ' + model + '’s per-minute limit.');
+    maxOut = Math.min(maxOut, room);
+  }
   const waits = [4000, 8000, 15000];
   for (let attempt = 0; attempt <= waits.length; attempt++) {
     paceAi();
     const body = {
       model: model,
       messages: [
-        { role: 'system', content: 'You write accurate study material and practice questions for FBLA high school competitive events. Always reply with valid JSON only.' },
+        { role: 'system', content: system },
         { role: 'user', content: prompt },
       ],
       temperature: temperature === undefined ? 0.7 : temperature,
       response_format: format === 'schema' ? { type: 'json_schema', json_schema: { name: 'reply', strict: true, schema: jsonSchema } } : { type: 'json_object' },
     };
     // Thinking tokens count against the limit, so keep thinking low except for scoring and reading guidelines.
-    if (/gpt-oss/.test(model)) body.reasoning_effort = cfg.opts && cfg.opts.heavy ? 'medium' : 'low';
-    if (cfg.opts && cfg.opts.maxTokens) body.max_completion_tokens = cfg.opts.maxTokens;
+    if (thinking && /gpt-oss/.test(model)) body.reasoning_effort = cfg.opts && cfg.opts.heavy ? 'medium' : 'low';
+    if (thinking && /qwen/i.test(model)) body.reasoning_format = 'hidden';
+    body.max_completion_tokens = Math.max(200, Math.round(maxOut));
     const res = UrlFetchApp.fetch(cfg.url, {
       method: 'post', contentType: 'application/json', muteHttpExceptions: true,
       headers: { Authorization: 'Bearer ' + cfg.key }, payload: JSON.stringify(body),
@@ -787,27 +985,39 @@ function openAiCompatOnce(cfg, model, prompt, jsonSchema, temperature) {
       const j = JSON.parse(textOut);
       const msg = j.choices && j.choices[0] && j.choices[0].message;
       const content = msg && msg.content;
-      recordUsage((cfg.opts && cfg.opts.label) || 'other', j.usage && j.usage.total_tokens);
-      if (!content) throw fail('ai', cfg.name + ' didn’t send anything back. Try again.');
-      return parseJsonLoose(String(content).replace(/<think>[\s\S]*?<\/think>/g, '').trim());
+      recordUsage((cfg.opts && cfg.opts.label) || 'other', j.usage && j.usage.total_tokens, 0, model);
+      if (!content) throw fail('ai_model', model + ' sent back nothing.');
+      return englishOnly(parseJsonLoose(String(content).replace(/<think>[\s\S]*?<\/think>/g, '').trim()), model);
     }
     if (code === 401 || code === 403) throw fail('ai', 'The ' + cfg.name + ' API key was rejected. Check it in Script properties.');
-    if (code === 404 || (code === 400 && /model/i.test(textOut) && /not (found|exist)|decommissioned|does not exist/i.test(textOut))) {
-      if (cfg.models.indexOf(model) > 0) throw fail('ai_fallback_missing', 'Fallback model not found.');
-      throw fail('ai', 'The model "' + model + '" isn’t available on ' + cfg.name + '. Set a different model name in Script properties.');
+    if (code === 413 || /request too large/i.test(textOut)) {
+      // Asked for more than the per-minute limit allows: shrink by the overage and try again.
+      const lim = textOut.match(/Limit\s+(\d+)/i), req = textOut.match(/Requested\s+(\d+)/i);
+      const over = lim && req ? Number(req[1]) - Number(lim[1]) : 1500;
+      maxOut = body.max_completion_tokens - over - 300;
+      if (maxOut >= 300) { continue; }
+      throw fail('ai_model', 'That request is too long for ' + model + '’s per-minute limit.');
     }
+    if (code === 404 || (code === 400 && /model/i.test(textOut) && /not (found|exist)|decommissioned|does not exist/i.test(textOut))) {
+      console.warn('Model not available: ' + model);
+      throw fail('ai_model', 'The model "' + model + '" isn’t available on ' + cfg.name + '. Check GROQ_MODELS.');
+    }
+    if (code === 400 && thinking && /reasoning/i.test(textOut)) { thinking = false; continue; } // this model doesn't take thinking settings
     if (code === 400 && format === 'schema') { format = 'object'; continue; } // this model doesn't do strict schemas
+    if (code === 400) { console.warn(model + ' rejected the request: ' + textOut.slice(0, 300)); throw fail('ai_model', model + ' couldn’t handle this request.'); }
     if (code === 429) {
-      if (/per day|\(TPD\)|\(RPD\)|daily/i.test(textOut)) throw fail('ai_limit', 'Today’s free ' + cfg.name + ' limit for ' + model + ' is used up. It resets daily, and questions already written still work.');
+      if (/per day|\(TPD\)|\(RPD\)|daily/i.test(textOut)) throw fail('ai_limit', 'Today’s free ' + cfg.name + ' limit for ' + model + ' is used up.');
+      if (moveOn) throw fail('ai_busy', model + ' is at its per-minute limit.');
       if (attempt < 2) { Utilities.sleep(retryAfterMs(res, textOut)); continue; }
       throw fail('ai_busy', 'Too many AI requests this minute. Wait a minute and try again.');
     }
     if (code >= 500) {
+      if (moveOn && attempt >= 1) throw fail('ai_busy', model + ' is overloaded.');
       if (attempt < waits.length) { Utilities.sleep(waits[attempt]); continue; }
       throw fail('ai_busy', cfg.name + ' is overloaded right now. Try again in a few minutes.');
     }
     console.error(cfg.name + ' error ' + code + ': ' + textOut.slice(0, 600));
-    throw fail('ai', cfg.name + ' returned an error (' + code + '). Try again.');
+    throw fail('ai_model', cfg.name + ' returned an error (' + code + ') for ' + model + '.');
   }
   throw fail('ai_busy', cfg.name + ' is busy right now. Try again in a few minutes.');
 }
@@ -843,7 +1053,7 @@ function toJsonSchema(s) {
  * Calls Gemini. Free-tier friendly: spaces calls out, waits through "overloaded" (503) replies,
  * honors Google's retry delay on rate limits (429), and falls back to a lighter model when the main one stays busy.
  */
-function gemini(input, schema, temperature) {
+function gemini(input, schema, temperature, opts) {
   const key = prop('GEMINI_API_KEY', '');
   if (!key) throw fail('ai', 'The AI isn’t connected yet. An officer needs to add the Gemini API key.');
   const models = [prop('GEMINI_MODEL', DEFAULT_MODEL)];
@@ -851,7 +1061,7 @@ function gemini(input, schema, temperature) {
   if (fallback && fallback !== 'none' && fallback !== models[0]) models.push(fallback);
   let lastBusy = null;
   for (let m = 0; m < models.length; m++) {
-    try { return geminiOnce(key, models[m], input, schema, temperature, m > 0); }
+    try { return geminiOnce(key, models[m], input, schema, temperature, m > 0, opts || {}); }
     catch (err) {
       if (err.appCode === 'ai_busy' || err.appCode === 'ai_fallback_missing') { lastBusy = err; continue; }
       throw err;
@@ -860,7 +1070,7 @@ function gemini(input, schema, temperature) {
   throw (lastBusy && lastBusy.appCode === 'ai_busy') ? lastBusy : fail('ai_busy', 'Google’s AI is overloaded right now. Try again in a few minutes.');
 }
 
-function geminiOnce(key, model, input, schema, temperature, isFallback) {
+function geminiOnce(key, model, input, schema, temperature, isFallback, opts) {
   const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
   let useSchema = !!schema;
   const waits = [5000, 10000, 15000];
@@ -879,6 +1089,7 @@ function geminiOnce(key, model, input, schema, temperature, isFallback) {
       const j = JSON.parse(text);
       const parts = (((j.candidates || [])[0] || {}).content || {}).parts || [];
       const out = parts.map(function (p) { return p.text || ''; }).join('');
+      recordUsage((opts && opts.label) || 'other', j.usageMetadata && j.usageMetadata.totalTokenCount, 0, 'gemini/' + model);
       if (!out) throw fail('ai', 'The AI didn’t send anything back. Try again.');
       return parseJsonLoose(out);
     }
@@ -928,6 +1139,18 @@ function rateLimitInfo(text) {
   return { daily: daily, delayMs: delayMs };
 }
 
+/** If a reply was cut off mid-list, keep every complete item before the cut. */
+function salvageJson(s) {
+  const t = String(s).trim();
+  for (let end = t.lastIndexOf('}'); end > 0; end = t.lastIndexOf('}', end - 1)) {
+    const head = t.slice(0, end + 1);
+    const tries = t.charAt(0) === '[' ? [head + ']'] : [head + ']}', head + '}]}', head + '}'];
+    for (let i = 0; i < tries.length; i++) { try { return JSON.parse(tries[i]); } catch (_) { /* keep trimming */ } }
+    if (t.length - end > 4000) break;
+  }
+  return null;
+}
+
 function parseJsonLoose(s) {
   try { return JSON.parse(s); } catch (_) { /* keep trying */ }
   const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/);
@@ -936,22 +1159,27 @@ function parseJsonLoose(s) {
   const start = a < 0 ? o : o < 0 ? a : Math.min(a, o);
   const end = Math.max(s.lastIndexOf(']'), s.lastIndexOf('}'));
   if (start >= 0 && end > start) { try { return JSON.parse(s.slice(start, end + 1)); } catch (_) { /* fall through */ } }
+  const saved = salvageJson(s);
+  if (saved) return saved;
   throw fail('ai', 'The AI’s reply couldn’t be read. Try again.');
 }
 
 /** Has the AI write questions for one topic, checks them, and saves the good ones. Returns the saved rows. */
-function generateQuestions(ev, topicName, count, difficulty) {
+function generateQuestions(ev, topicName, count, difficulty, label, mix) {
   const topic = ev.topics.filter(function (t) { return t.name === topicName; })[0] || { name: topicName, weight: 0, objectives: '' };
   const existing = readQuestions(ev.id).filter(function (q) { return q.topic === topicName; });
   const avoid = existing.slice(-25).map(function (q) { return '- ' + q.stem.slice(0, 90); }).join('\n');
-  const n = Math.max(1, Math.min(20, Math.round(count)));
+  // mix asks for several difficulties in one call, like { easy: 8, medium: 8 }, which saves calls.
+  const mixKeys = mix ? Object.keys(mix).filter(function (k) { return mix[k] > 0; }) : null;
+  const n = mixKeys ? Math.min(24, mixKeys.reduce(function (t, k) { return t + mix[k]; }, 0)) : Math.max(1, Math.min(20, Math.round(count)));
 
   const prompt = [
     'You write practice questions for the FBLA (Future Business Leaders of America) high school competitive event "' + ev.name + '" for the 2026–27 school year.',
     'Write ' + n + ' multiple-choice questions for this topic on the event’s objective test: "' + topic.name + '".',
     topic.objectives ? 'What this topic covers: ' + topic.objectives : '',
     'Match the style of FBLA objective tests: clear, professional, and at a high school level. Mix definitions, short real-world scenarios, and calculations where they fit the topic.',
-    difficulty ? 'Difficulty for every question in this set: ' + DIFFICULTY_GUIDE[difficulty] : 'Mix easy, medium, and hard questions.',
+    mixKeys ? 'Write exactly ' + mixKeys.map(function (k) { return mix[k] + ' ' + k; }).join(' and ') + ' questions, and label each one\'s "difficulty". ' + mixKeys.map(function (k) { return k + ' = ' + DIFFICULTY_GUIDE[k]; }).join(' ')
+      : difficulty ? 'Difficulty for every question in this set: ' + DIFFICULTY_GUIDE[difficulty] : 'Mix easy, medium, and hard questions.',
     'Rules:',
     '- Exactly 4 answer choices. Exactly one is correct. The other three are believable but clearly wrong to someone who knows the material.',
     '- Never use "all of the above", "none of the above", or "both A and B". Don’t put letters in front of the choices.',
@@ -976,7 +1204,7 @@ function generateQuestions(ev, topicName, count, difficulty) {
     },
   };
 
-  const out = aiCall(prompt, schema, 0.8, { heavy: difficulty === 'hard', label: 'Writing questions', maxTokens: 12000 });
+  const out = aiCall(prompt, schema, 0.8, { heavy: difficulty === 'hard', label: label || 'Writing questions', maxTokens: 6000 });
   const items = Array.isArray(out) ? out : (out && Array.isArray(out.questions) ? out.questions : []);
   const seen = {};
   existing.forEach(function (q) { seen[norm(q.stem)] = true; });
@@ -993,6 +1221,7 @@ function generateQuestions(ev, topicName, count, difficulty) {
     if (/(all|none) of the above|both [a-d] and [a-d]/i.test(choices.join(' | '))) return;
     const stem = it.stem.trim();
     if (stem.length < 10 || stem.length > 700) return;
+    if (hasForeign([stem, choices.join(' '), it.explanation].join(' '))) return;
     const k = norm(stem);
     if (seen[k]) return;
     seen[k] = true;
@@ -1000,7 +1229,7 @@ function generateQuestions(ev, topicName, count, difficulty) {
     rows.push({
       id: 'q' + Utilities.getUuid().replace(/-/g, '').slice(0, 12),
       eventId: ev.id, topic: topic.name,
-      difficulty: difficulty || (['easy', 'medium', 'hard'].indexOf(it.difficulty) >= 0 ? it.difficulty : 'medium'),
+      difficulty: difficulty || (mixKeys ? (mixKeys.indexOf(it.difficulty) >= 0 ? it.difficulty : mixKeys[0]) : (['easy', 'medium', 'hard'].indexOf(it.difficulty) >= 0 ? it.difficulty : 'medium')),
       stem: stem,
       choices: JSON.stringify(order.map(function (o) { return choices[o]; })),
       answer: order.indexOf(answer),
@@ -1086,7 +1315,15 @@ function adminOverview() {
     };
   });
   return {
-    events: eventSummaries(events), flagged: flagged, target: num('BANK_TARGET', 24), usage: usageReport(),
+    events: eventSummaries(events), flagged: flagged, target: num('BANK_TARGET', 24), usage: usageReport(), bank: bankProgress(),
+    models: aiProviders().indexOf('groq') >= 0 ? groqModels().map(function (m) { return { model: m, strong: groqStrong(groqModels()).indexOf(m) >= 0, spent: spentToday().indexOf(m) >= 0 }; }) : [],
+    providers: aiProviders().map(function (p, i) {
+      return {
+        name: p === 'groq' ? 'Groq' : p === 'xai' ? 'xAI Grok' : 'Gemini', main: i === 0,
+        spent: p === 'gemini' ? geminiSpent() : p === 'groq' ? groqModels().every(function (m) { return spentToday().indexOf(m) >= 0; }) : false,
+        studentText: p === 'gemini' ? studentTextToGemini() : true,
+      };
+    }),
     aiReady: !!aiProvider(), model: aiModelLabel(),
   };
 }
@@ -1344,7 +1581,7 @@ function loadGuideTopics(ev) {
       required: ['topics', 'questions'],
     };
     let out;
-    if (text) out = aiCall(prompt + '\n\nGuidelines:\n"""\n' + text.slice(0, 40000) + '\n"""', schema, 0, { heavy: true, label: 'Reading guidelines', maxTokens: 4000 });
+    if (text) { const at2 = text.search(/Knowledge Areas and Objectives/i); out = aiCall(prompt + '\n\nGuidelines:\n"""\n' + text.slice(Math.max(0, at2), Math.max(0, at2) + 12000) + '\n"""', schema, 0, { heavy: true, label: 'Reading guidelines', maxTokens: 3000 }); }
     else if (prop('GEMINI_API_KEY', '')) out = gemini([{ inline_data: { mime_type: 'application/pdf', data: Utilities.base64Encode(blob.getBytes()) } }, { text: prompt }], schema, 0);
     else throw fail('setup', 'Turn on the Drive API service in Apps Script (Services + → Drive API → Add) so FBLA Prep can read the guidelines.');
     raw = (out && Array.isArray(out.topics) ? out.topics : []).filter(function (t) { return t && String(t.name || '').trim(); })
@@ -1515,6 +1752,9 @@ const ROLEPLAY_EVENTS = [
   ['Technology Support & Services', 'Role%20Play%20Events/Technology-Support-and-Services.pdf'],
 ];
 
+/* Tryout categories from fall 2026 are retired: hidden everywhere, and setup switches them off. */
+function judgingVisible(j) { return j.id.indexOf('tryout-') !== 0; }
+
 function readJudging() {
   return readAll('Judging').filter(function (r) { return r.id && String(r.active).toUpperCase() !== 'FALSE'; }).map(function (r) {
     return {
@@ -1537,9 +1777,9 @@ function seedJudging() {
   return withLock(function () {
     const have = {};
     readAll('Judging').forEach(function (r) { have[norm(r.name)] = true; });
-    const rows = PRESENT_EVENTS.filter(function (p) { return !have[norm(p[0])]; }).map(function (p) {
+    const rows = [].concat(PRESENT_EVENTS.filter(function (p) { return !have[norm(p[0])]; }).map(function (p) {
       return { id: slug(p[0]), name: p[0], category: p[1], guide: GUIDE_BASE + p[2], rubric: '[]', presentMin: '', qaMin: 0, prepMin: 0, format: '', note: '', updated: nowIso(), active: true, kind: 'presentation', indicators: '[]' };
-    });
+    }));
     // Role plays share names with nothing in PRESENT_EVENTS, but give their ids a suffix to keep them apart from tests.
     const haveRp = {};
     readAll('Judging').forEach(function (r) { if (String(r.kind) === 'roleplay') haveRp[norm(r.name)] = true; });
@@ -1559,9 +1799,44 @@ function loadRubric(j) {
   let text = '';
   try { text = pdfToText(blob, j.name); }
   catch (err) { if (err.appCode === 'no_drive') throw fail('setup', 'Turn on the Drive API service in Apps Script (Services + → Drive API → Add).'); throw err; }
-  // Send the start (event format and times) and the rating sheet, not the whole document.
-  const at = text.search(/(Presentation|Performance|Interview|Speech|Delivery)?\s*Rating Sheet/i);
-  const part = at > 0 ? text.slice(0, 4000) + '\n...\n' + text.slice(Math.max(0, at - 200), at + 9000) : text.slice(0, 13000);
+  // Send the start (event format and times) plus the rating sheet. First try the best-looking rating sheet;
+  // if the AI can't read one from it, try the end of the document, where FBLA puts its rating sheets.
+  const head = text.slice(0, 2500);
+  const tries = [];
+  const sheetAt = findRatingSheet(text, j.kind);
+  if (sheetAt >= 0) tries.push(head + '\n...\n' + text.slice(Math.max(0, sheetAt - 200), sheetAt + 7000));
+  tries.push(text.length > 9500 ? head + '\n...\n' + text.slice(-7000) : text);
+  let lastErr = null;
+  for (let t = 0; t < tries.length; t++) {
+    if (t > 0 && tries[t] === tries[t - 1]) continue;
+    try { return saveRubric(j, readRubric(j, tries[t])); }
+    catch (err) { if (err.appCode !== 'guide') throw err; lastErr = err; }
+  }
+  saveJudgingNote(j, 'Couldn’t find a rating sheet in the guidelines.');
+  throw lastErr || fail('guide', 'No rating sheet was found in the guidelines for ' + j.name + '.');
+}
+
+/**
+ * Where the live rating sheet starts. Every "Rating Sheet" mention is scored by the scoring words that follow it
+ * (Expectations, Not Demonstrated, Points), plus a bonus for the right kind of sheet and a penalty for a
+ * written-report sheet. Returns -1 when no mention looks like a real sheet.
+ */
+function findRatingSheet(text, kind) {
+  const re = /rating\s*sheet/gi;
+  let m, best = -1, bestScore = 0;
+  while ((m = re.exec(text))) {
+    const before = text.slice(Math.max(0, m.index - 40), m.index);
+    const after = text.slice(m.index, m.index + 4000);
+    let score = (after.match(/expectations|not demonstrated|points earned|total points|points possible/gi) || []).length;
+    if (score === 0) continue;
+    if (kind === 'roleplay' ? /role\s*play|performance/i.test(before) : /presentation|performance|interview|speech|production/i.test(before)) score += 6;
+    if (/report|prejudged|written|submission/i.test(before)) score -= 8;
+    if (score >= bestScore) { best = m.index; bestScore = score; } // ties go to the later one
+  }
+  return best;
+}
+
+function readRubric(j, part) {
   const roleplay = j.kind === 'roleplay';
   const prompt = roleplay ? [
     'Below is text from the official FBLA (Future Business Leaders of America) 2026–27 competitive event guidelines for the role play event "' + j.name + '".',
@@ -1593,15 +1868,18 @@ function loadRubric(j) {
     },
     required: ['presentMinutes', 'qaMinutes', 'prepMinutes', 'format', 'indicators', 'criteria'],
   };
-  const out = aiCall(prompt, schema, 0, { heavy: true, label: 'Reading guidelines', maxTokens: 5000 });
+  const out = aiCall(prompt, schema, 0, { heavy: true, label: 'Reading guidelines', maxTokens: 3500 });
+  const roleplayOut = roleplay;
   const seen = {};
   const criteria = (out && Array.isArray(out.criteria) ? out.criteria : []).map(function (c) {
     return { name: String(c.name || '').trim().slice(0, 140), points: Math.max(0, Math.min(100, Math.round(Number(c.points) || 0))), description: String(c.description || '').trim().slice(0, 400) };
   }).filter(function (c) { const k = norm(c.name); if (!c.name || !c.points || seen[k]) return false; seen[k] = true; return true; }).slice(0, 30);
-  if (criteria.length < 2) {
-    saveJudgingNote(j, 'Couldn’t find a rating sheet in the guidelines.');
-    throw fail('guide', 'No rating sheet was found in the guidelines for ' + j.name + '.');
-  }
+  if (criteria.length < 2) throw fail('guide', 'No rating sheet was found in the guidelines for ' + j.name + '.');
+  return { out: out, criteria: criteria, roleplay: roleplayOut };
+}
+
+function saveRubric(j, r) {
+  const out = r.out, criteria = r.criteria, roleplay = r.roleplay;
   const clamp = function (v, lo, hi, d) { const n = Number(v); return isFinite(n) && n >= lo && n <= hi ? Math.round(n * 2) / 2 : d; };
   const total = criteria.reduce(function (n, c) { return n + c.points; }, 0);
   const indicators = (Array.isArray(out.indicators) ? out.indicators : []).map(function (x) { return String(x).trim().slice(0, 200); }).filter(String).slice(0, 20);
@@ -1635,12 +1913,13 @@ function judgeSummary(j, mine) {
 
 function presentEvents(user) {
   const mine = attemptsFor(user.email);
-  return readJudging().map(function (j) { return judgeSummary(j, mine); });
+  return readJudging().filter(judgingVisible).map(function (j) { return judgeSummary(j, mine); });
 }
 
 function presentEvent(user, eventId) {
   let j = readJudging().filter(function (x) { return x.id === eventId; })[0];
   if (!j) throw fail('not_found', 'That event isn’t available.');
+  if (!judgingVisible(j)) throw fail('not_found', 'That event isn’t available.');
   if (!j.criteria.length && j.guide && aiProvider()) {
     try { j = loadRubric(j); } catch (err) { if (err.appCode === 'setup') throw err; /* show the event anyway */ }
   }
@@ -1751,7 +2030,7 @@ function judgeQuestions(eventId, title, transcript, slides, promptText) {
     'Transcript:\n"""\n' + (transcript || '(no transcript)').slice(0, 10000) + '\n"""',
     'Return JSON: {"questions": ["...", "..."]}',
   ].filter(String).join('\n');
-  const out = aiCall(prompt, { type: 'OBJECT', properties: { questions: { type: 'ARRAY', items: { type: 'STRING' } } }, required: ['questions'] }, 0.6, { label: 'Judge questions', maxTokens: 1200 });
+  const out = aiCall(prompt, { type: 'OBJECT', properties: { questions: { type: 'ARRAY', items: { type: 'STRING' } } }, required: ['questions'] }, 0.6, { label: 'Judge questions', maxTokens: 1200, student: true });
   const qs = (out && Array.isArray(out.questions) ? out.questions : []).map(function (q) { return String(q).trim(); }).filter(String).slice(0, n);
   if (!qs.length) throw fail('ai', 'The judge didn’t come up with questions. Try again.');
   return { questions: qs, secondsEach: interview ? 90 : Math.max(45, Math.round(((j.qaMin || 3) * 60) / qs.length)) };
@@ -1762,10 +2041,10 @@ function judgePresentation(user, b) {
   const j = readJudging().filter(function (x) { return x.id === String(b.eventId || ''); })[0];
   if (!j) throw fail('not_found', 'That event isn’t available.');
   if (!j.criteria.length) throw fail('not_ready', 'This event’s rating sheet hasn’t loaded yet. Try again in a minute.');
-  const transcript = String(b.transcript || '').trim().slice(0, 14000);
+  const transcript = String(b.transcript || '').trim().slice(0, 9000);
   if (transcript.split(/\s+/).length < 25) throw fail('too_short', 'There isn’t enough of your presentation to score. Check your microphone, or type more of your script.');
-  const slides = String(b.slides || '').slice(0, 6000);
-  const qa = (Array.isArray(b.qa) ? b.qa : []).slice(0, 6).map(function (x) { return { q: String(x.q || '').slice(0, 400), a: String(x.a || '').slice(0, 3000) }; });
+  const slides = String(b.slides || '').slice(0, 3000);
+  const qa = (Array.isArray(b.qa) ? b.qa : []).slice(0, 6).map(function (x) { return { q: String(x.q || '').slice(0, 300), a: String(x.a || '').slice(0, 1200) }; });
   const seconds = Math.max(0, Math.round(Number(b.seconds) || 0));
   const limit = Math.round((j.presentMin || 7) * 60);
   const stats = speechStats(transcript, seconds);
@@ -1803,7 +2082,7 @@ function judgePresentation(user, b) {
     },
     required: ['criteria', 'strengths', 'improvements', 'summary', 'indicators'],
   };
-  const out = aiCall(prompt, schema, 0.2, { heavy: true, label: 'Scoring presentations', maxTokens: 5000 });
+  const out = aiCall(prompt, schema, 0.2, { heavy: true, label: 'Scoring presentations', maxTokens: 4500, student: true });
   const coverage = roleplay && sc && Array.isArray(sc.indicators) ? sc.indicators.map(function (name, i) {
     const g = (out.indicators || []).filter(function (x) { return norm(x.name) === norm(name); })[0] || (out.indicators || [])[i] || {};
     return { name: String(name), covered: !!g.covered, note: String(g.note || '').slice(0, 300) };
@@ -1842,6 +2121,7 @@ function judgePresentation(user, b) {
   result.transcript = transcript;
   return result;
 }
+
 
 /** Writes a fresh FBLA-style role play scenario from the event's performance indicators. */
 function roleplayScenario(eventId, user) {
@@ -1900,7 +2180,7 @@ function roleplayInterject(eventId, sc, transcript, atSeconds) {
     'Interrupt with one short question, in character, that a real judge would ask now: push on something they just said, a cost or risk they skipped, or a performance indicator they haven’t covered yet. Under 25 words.',
     'Return JSON: {"question": "..."}',
   ].join('\n');
-  const out = aiCall(prompt, { type: 'OBJECT', properties: { question: { type: 'STRING' } }, required: ['question'] }, 0.7, { label: 'Role play interruptions', maxTokens: 500 });
+  const out = aiCall(prompt, { type: 'OBJECT', properties: { question: { type: 'STRING' } }, required: ['question'] }, 0.7, { label: 'Role play interruptions', maxTokens: 500, student: true });
   const q = String((out && out.question) || '').trim();
   if (!q) throw fail('ai', 'No question.');
   return { question: q.slice(0, 300) };
@@ -1951,51 +2231,121 @@ function adminReloadRubric(eventId) {
 function topUpBanks() {
   if (!aiProvider()) return;
   if (CacheService.getScriptCache().get('admin_loading')) return; // an officer is loading tests right now
-  const baseTarget = num('BANK_TARGET', 24);
-  const batches = num('TOPUP_BATCHES_PER_RUN', 1);
-  // Only fill events someone has practiced, unless TOPUP_ALL is on.
-  const active = {};
-  if (String(prop('TOPUP_ALL', 'false')).toLowerCase() !== 'true') readAll('Stats', 5).forEach(function (r) { if (Number(r.attempts) > 0) active[r.eventId] = true; });
-  const fillAll = String(prop('TOPUP_ALL', 'false')).toLowerCase() === 'true';
+  const batches = num('TOPUP_BATCHES_PER_RUN', 2);
   const started = Date.now();
-  // First, read the official guidelines for any test that doesn't have topics yet (two per run).
+  // Setup work and question writing take turns: one test's topics and one rating sheet per run at most,
+  // then questions every run. Nothing here waits for anything else to finish.
   const waiting = readEvents().filter(function (e) { return e.guide && !e.topics.length && e.note.indexOf('Couldn') !== 0; });
-  for (let i = 0; i < Math.min(2, waiting.length); i++) {
-    try { loadGuideTopics(waiting[i]); console.log('Loaded topics for ' + waiting[i].name); }
-    catch (err) { console.warn('Topics for ' + waiting[i].name + ' failed: ' + err.message); }
-  }
-  if (waiting.length) return;
-  // Then the presentation events' rating sheets, two per run.
-  const judgingWaiting = readJudging().filter(function (j) { return j.guide && !j.criteria.length && j.note.indexOf('Couldn') !== 0; });
-  for (let i = 0; i < Math.min(2, judgingWaiting.length); i++) {
-    try { loadRubric(judgingWaiting[i]); console.log('Loaded rating sheet for ' + judgingWaiting[i].name); }
-    catch (err) { console.warn('Rating sheet for ' + judgingWaiting[i].name + ' failed: ' + err.message); if (err.appCode === 'ai_busy' || err.appCode === 'ai_limit') return; }
-  }
-  if (judgingWaiting.length) return;
+  if (waiting.length) autoLoad(waiting[0].id, waiting[0].name, function () { loadGuideTopics(waiting[0]); }, function (note) { saveNote(waiting[0], note); });
+  const judgingWaiting = readJudging().filter(function (j) { return judgingVisible(j) && j.guide && !j.criteria.length && j.note.indexOf('Couldn') !== 0; });
+  judgingWaiting.slice(0, num('RUBRICS_PER_RUN', 3)).forEach(function (j) {
+    if (Date.now() - started < 2 * 60 * 1000) autoLoad(j.id, j.name, function () { loadRubric(j); }, function (note) { saveJudgingNote(j, note); });
+  });
+
+  // Then write questions, every event, without anyone clicking anything. A daily budget keeps
+  // the timer from using up the AI allowance members need during the day.
+  const budget = num('TOPUP_DAILY_TOKENS', 400000);
   for (let i = 0; i < batches && Date.now() - started < 4 * 60 * 1000; i++) {
-    const events = readEvents();
-    const qs = readAll('Questions', 10).filter(function (r) { return r.status === 'active'; });
-    let best = null;
-    events.forEach(function (e) {
-      if (!fillAll && !active[e.id]) return;
-      // Enough for a 100-question full test, split three ways by difficulty.
-      const per = Math.ceil(Math.max(baseTarget, Math.ceil(110 / Math.max(1, e.topics.length))) / 3);
-      e.topics.forEach(function (t) {
-        ['easy', 'medium', 'hard'].forEach(function (d) {
-          const n = qs.filter(function (q) { return q.eventId === e.id && q.topic === t.name && diffOf(q) === d; }).length;
-          if (n < per && (!best || n < best.n)) best = { e: e, t: t, d: d, n: n, per: per };
-        });
-      });
-    });
+    if (tokensToday('Filling question banks') >= budget) { console.log('Daily budget for filling question banks reached.'); return; }
+    const best = nextBucket();
     if (!best) return;
     try {
-      const rows = generateQuestions(best.e, best.t.name, Math.min(20, best.per - best.n), best.d);
-      console.log('Wrote ' + rows.length + ' ' + best.d + ' for ' + best.e.name + ' / ' + best.t.name);
+      // Hard (NLC) questions go to the strong model on their own; easy and medium share one call on a light model.
+      const rows = best.d === 'hard'
+        ? generateQuestions(best.e, best.t.name, Math.min(10, best.per - best.have.hard), 'hard', 'Filling question banks')
+        : generateQuestions(best.e, best.t.name, 0, null, 'Filling question banks', { easy: Math.max(0, best.per - best.have.easy), medium: Math.max(0, best.per - best.have.medium) });
+      console.log('Wrote ' + rows.length + (best.d === 'hard' ? ' hard' : ' easy/medium') + ' for ' + best.e.name + ' / ' + best.t.name);
     } catch (err) {
-      console.warn('Top-up paused: ' + err.message);
+      console.warn('Filling paused: ' + err.message);
       return;
     }
   }
+}
+
+/**
+ * Tries one setup step on the timer. Busy or rate-limited AI just waits for the next run. Anything else counts as a
+ * failure; after three, the item gets a note and the timer stops retrying it (officers can retry from Admin).
+ */
+function autoLoad(id, name, run, note) {
+  const cache = CacheService.getScriptCache();
+  try { run(); console.log('Loaded ' + name); cache.remove('fail_' + id); }
+  catch (err) {
+    console.warn(name + ' didn’t load: ' + err.message);
+    if (err.appCode === 'ai_busy' || err.appCode === 'ai_limit') return;
+    const n = (Number(cache.get('fail_' + id)) || 0) + 1;
+    cache.put('fail_' + id, String(n), 21600);
+    if (n >= 3) note('Couldn’t load automatically. Try again from Admin, or check the guidelines link.');
+  }
+}
+
+/** How many questions each topic should hold at each difficulty: enough for a 100-question full test. */
+function perBucket(e) { return Math.ceil(Math.max(num('BANK_TARGET', 24), Math.ceil(110 / Math.max(1, e.topics.length))) / 3); }
+
+/**
+ * The next (event, topic, difficulty) to write questions for. Events members practiced and PRIORITY_EVENTS come
+ * first; then every other event. Within that, whichever bucket has the fewest questions, so every test becomes
+ * usable early and then fills out evenly. TOPUP_ALL = false limits it to practiced and priority events.
+ */
+function nextBucket() {
+  const events = readEvents();
+  const qs = readAll('Questions', 10).filter(function (r) { return r.status === 'active'; });
+  const counts = {};
+  qs.forEach(function (q) { const k = q.eventId + '|' + q.topic + '|' + diffOf(q); counts[k] = (counts[k] || 0) + 1; });
+  const first = {};
+  readAll('Stats', 5).forEach(function (r) { if (Number(r.attempts) > 0) first[r.eventId] = true; });
+  const prio = {};
+  splitList(prop('PRIORITY_EVENTS', '')).forEach(function (n) { prio[norm(n)] = true; });
+  const all = String(prop('TOPUP_ALL', 'true')).toLowerCase() !== 'false';
+  // RCE needs easy and medium most, so those come first for every test; hard (NLC) questions follow.
+  const hardLast = String(prop('FILL_HARD_LAST', 'true')).toLowerCase() !== 'false';
+  let best = null;
+  events.forEach(function (e) {
+    const rank = first[e.id] || prio[norm(e.name)] ? 0 : 1;
+    if (rank === 1 && !all) return;
+    const per = perBucket(e);
+    e.topics.forEach(function (t) {
+      ['easy', 'medium', 'hard'].forEach(function (d) {
+        const n = counts[e.id + '|' + t.name + '|' + d] || 0;
+        if (n >= per) return;
+        const tier = hardLast && d === 'hard' ? 1 : 0;
+        if (!best || tier < best.tier || (tier === best.tier && (rank < best.rank || (rank === best.rank && n < best.n)))) {
+          best = { e: e, t: t, d: d, n: n, per: per, rank: rank, tier: tier, have: {
+            easy: counts[e.id + '|' + t.name + '|easy'] || 0, medium: counts[e.id + '|' + t.name + '|medium'] || 0, hard: counts[e.id + '|' + t.name + '|hard'] || 0 } };
+        }
+      });
+    });
+  });
+  return best;
+}
+
+/** Tokens used today for one usage label (or all of them). */
+function tokensToday(label) {
+  let u = {};
+  try { u = JSON.parse(PropertiesService.getScriptProperties().getProperty(usageKey()) || '{}'); } catch (_) { u = {}; }
+  if (label) return (u[label] && u[label].tokens) || 0;
+  return Object.keys(u).filter(function (k) { return k !== '__models'; }).reduce(function (n, k) { return n + ((u[k] && u[k].tokens) || 0); }, 0);
+}
+
+/** For the Admin page: how full the question banks are. */
+function bankProgress() {
+  const events = readEvents().filter(function (e) { return e.topics.length; });
+  const qs = readAll('Questions', 10).filter(function (r) { return r.status === 'active'; });
+  const counts = {};
+  qs.forEach(function (q) { const k = q.eventId + '|' + q.topic + '|' + diffOf(q); counts[k] = (counts[k] || 0) + 1; });
+  let have = 0, want = 0, ready = 0;
+  events.forEach(function (e) {
+    const per = perBucket(e);
+    let full = true;
+    e.topics.forEach(function (t) {
+      ['easy', 'medium', 'hard'].forEach(function (d) {
+        const n = counts[e.id + '|' + t.name + '|' + d] || 0;
+        have += Math.min(n, per); want += per;
+        if (n < per) full = false;
+      });
+    });
+    if (full) ready++;
+  });
+  return { have: have, want: want, eventsFull: ready, events: events.length, budget: num('TOPUP_DAILY_TOKENS', 400000), usedToday: tokensToday('Filling question banks'), focus: false };
 }
 
 /** Run once from the editor: creates the tabs and starts the 10-minute top-up timer. */
@@ -2004,8 +2354,13 @@ function setup() {
     const sh = sheet(name);
     sh.getRange(1, 1, 1, TABS[name].length).setValues([TABS[name]]).setFontWeight('bold');
   });
+  const cleaned = cleanForeignText();
+  if (cleaned) console.log('Removed ' + cleaned + ' saved items that were in another language. They’ll be rewritten in English.');
   const judging = seedJudging();
   console.log('Added ' + judging.added + ' presentation and role play events to the Judging tab.');
+  const reset = resetJudging();
+  if (reset.retired) console.log('Switched off ' + reset.retired + ' tryout categories.');
+  if (reset.retry) console.log(reset.retry + ' rating sheets will be tried again. Run loadRatingSheets to load them now.');
   const seeded = seedFblaTests();
   console.log('Added ' + seeded.added + ' FBLA tests to the Events tab. Their topics load from the official guidelines on the timer, or click "Load all tests" on the Admin page.');
   ScriptApp.getProjectTriggers().forEach(function (t) {
@@ -2013,8 +2368,51 @@ function setup() {
   });
   ScriptApp.newTrigger('topUpBanks').timeBased().everyMinutes(10).create();
   const missing = ['GOOGLE_CLIENT_ID', 'ADMIN_EMAILS'].filter(function (k) { return !prop(k, ''); });
-  if (!aiProvider()) missing.push('GROQ_API_KEY (or XAI_API_KEY or GEMINI_API_KEY)');
+  if (!aiProviders().length) missing.push('GROQ_API_KEY (or GEMINI_API_KEY)');
   console.log('Tabs ready and the top-up timer is on.' + (missing.length ? ' Still missing script properties: ' + missing.join(', ') : ' All required script properties are set.'));
+}
+
+/** Turns off the retired tryout categories and clears old failures so missing rating sheets are tried again. */
+function resetJudging() {
+  let retired = 0, retry = 0;
+  withLock(function () {
+    readAll('Judging').forEach(function (r) {
+      if (String(r.id).indexOf('tryout-') === 0) {
+        if (String(r.active).toUpperCase() !== 'FALSE') { r.active = false; writeRow('Judging', r._row, r); retired++; }
+        return;
+      }
+      if (!jsonArr(r.rubric).length && String(r.note || '').indexOf('Couldn') === 0) { r.note = ''; writeRow('Judging', r._row, r); retry++; }
+    });
+  });
+  const cache = CacheService.getScriptCache();
+  readJudging().forEach(function (j) { cache.remove('fail_' + j.id); });
+  return { retired: retired, retry: retry };
+}
+
+/** Run from the editor: loads every missing rating sheet now (about 15 seconds each) and logs how each went. */
+function loadRatingSheets() {
+  const started = Date.now();
+  const todo = readJudging().filter(function (j) { return judgingVisible(j) && j.guide && !j.criteria.length; });
+  if (!todo.length) { console.log('Every rating sheet is already loaded.'); return; }
+  let done = 0;
+  for (let i = 0; i < todo.length; i++) {
+    if (Date.now() - started > 5 * 60 * 1000) { console.log('Out of time. Run loadRatingSheets again for the other ' + (todo.length - i) + '.'); return; }
+    try { const r = loadRubric(todo[i]); done++; console.log('OK    ' + todo[i].name + ': ' + r.criteria.length + ' lines, ' + r.presentMin + ' min'); }
+    catch (err) { console.log('FAIL  ' + todo[i].name + ': ' + err.message); if (err.appCode === 'ai_limit') return; }
+  }
+  const left = readJudging().filter(function (j) { return judgingVisible(j) && !j.criteria.length; }).length;
+  console.log('Loaded ' + done + '. ' + (left ? left + ' still missing.' : 'All rating sheets are loaded.'));
+}
+
+/** Run from the editor to check every model in GROQ_MODELS. Writes nothing except the usage tally. */
+function testModels() {
+  groqModels().forEach(function (m) {
+    try {
+      const out = openAiCompatOnce({ url: 'https://api.groq.com/openai/v1/chat/completions', key: prop('GROQ_API_KEY', ''), name: 'Groq', opts: { label: 'Tests', maxTokens: 300 } }, m,
+        'Reply with JSON: {"ok": true}', { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false }, 0, false);
+      console.log((out && out.ok ? 'OK    ' : 'ODD   ') + m);
+    } catch (err) { console.log('FAIL  ' + m + ': ' + err.message); }
+  });
 }
 
 /** Run from the editor to check the AI connection. Writes nothing. */
