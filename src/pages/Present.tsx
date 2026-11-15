@@ -15,15 +15,10 @@ const isInterview = (e: { name: string }) => /interview/i.test(e.name);
 const minutes = (m: number) => (m === Math.floor(m) ? String(m) : m.toFixed(1));
 const input = 'w-full px-3 py-2.5 text-[15px]';
 
-function timing(e: { presentMin: number; qaMin: number; prepMin: number; name: string }) {
-  if (!e.presentMin) return 'Loading';
-  const parts = [];
-  if (e.prepMin) parts.push(`${minutes(e.prepMin)} min to prepare`);
-  if ((e as { kind?: string }).kind === 'roleplay') { parts.push(`up to ${minutes(e.presentMin)} min role play`); const t = parts.join(', '); return t.charAt(0).toUpperCase() + t.slice(1); }
-  parts.push(`up to ${minutes(e.presentMin)} min ${isInterview(e) ? 'interview' : 'to present'}`);
-  if (e.qaMin) parts.push(`${minutes(e.qaMin)} min of questions`);
-  const text = parts.join(', ');
-  return text.charAt(0).toUpperCase() + text.slice(1);
+/** "20 min prep · 7 min" or "7 min · 3 min Q&A". */
+function timing(e: { presentMin: number; qaMin: number; prepMin: number }) {
+  if (!e.presentMin) return '';
+  return [e.prepMin ? `${minutes(e.prepMin)} min prep` : '', `${minutes(e.presentMin)} min`, e.qaMin ? `${minutes(e.qaMin)} min Q&A` : ''].filter(Boolean).join(' · ');
 }
 
 /* ====================== Event list ====================== */
@@ -34,7 +29,7 @@ export function PresentList({ kind = 'presentation' }: { kind?: 'presentation' |
   const [q, setQ] = useState('');
   useEffect(() => { api.present.events().then(setEvents).catch((e) => setError(errorText(e))); }, []);
   if (error) return <Notice tone="bad">{error}</Notice>;
-  if (!events) return <Loading label={kind === 'roleplay' ? 'Loading role play events…' : 'Loading presentation events…'} />;
+  if (!events) return <Loading label="Loading…" />;
 
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const list = events.filter((e) => (e.kind || 'presentation') === kind && words.every((w) => e.name.toLowerCase().includes(w)));
@@ -47,13 +42,12 @@ export function PresentList({ kind = 'presentation' }: { kind?: 'presentation' |
         right={<input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search events" aria-label="Search events" className="w-72 max-w-full px-4 py-2.5 text-[15px]" />}
       />
       {list.length === 0 && !q && <Notice>No events yet.</Notice>}
-      {list.length === 0 && q && <p className="text-ink-2">No events match “{q}”.</p>}
+      {list.length === 0 && q && <p className="text-ink-2">No matches.</p>}
       <RowSections sections={groups.map((g) => ({
         title: g,
         rows: list.filter((e) => (e.category || 'Presentation events') === g).map((e) => ({
           key: e.id, to: `${base(kind)}/${e.id}`, name: e.name,
-          meta: e.ready ? timing(e) : 'Not loaded yet',
-          right: e.attempts ? <ScorePip pct={e.best} /> : <ScorePip pct={null} />,
+          right: <ScorePip pct={e.attempts ? e.best : null} />,
         })),
       }))} />
     </div>
@@ -78,17 +72,16 @@ function Meter({ level }: { level: number }) {
 function ScenarioCard({ sc, compact = false }: { sc: Scenario; compact?: boolean }) {
   return (
     <article className="cut bg-white p-6">
-      <p className="text-[13px] font-bold text-blue">Your scenario</p>
-      <h2 className="mt-1 font-semiwide text-xl font-extrabold text-navy-950">{sc.title}</h2>
+      <h2 className="font-semiwide text-xl font-extrabold text-navy-950">{sc.title}</h2>
       <p className={`mt-3 text-[16px] leading-relaxed text-ink ${compact ? 'line-clamp-4' : ''}`}>{sc.background}</p>
       <dl className="mt-4 grid gap-3 text-[15px] sm:grid-cols-2">
-        <div><dt className="text-[13px] font-bold text-ink-2">You are</dt><dd className="font-semibold text-navy-950">{sc.yourRole}</dd></div>
-        <div><dt className="text-[13px] font-bold text-ink-2">The judge plays</dt><dd className="font-semibold text-navy-950">{sc.judgeRole}</dd></div>
-        <div className="sm:col-span-2"><dt className="text-[13px] font-bold text-ink-2">Your task</dt><dd className="font-semibold text-navy-950">{sc.task}</dd></div>
+        <div><dt className="text-[13px] font-bold text-ink-2">You</dt><dd className="font-semibold text-navy-950">{sc.yourRole}</dd></div>
+        <div><dt className="text-[13px] font-bold text-ink-2">Judge</dt><dd className="font-semibold text-navy-950">{sc.judgeRole}</dd></div>
+        <div className="sm:col-span-2"><dt className="text-[13px] font-bold text-ink-2">Task</dt><dd className="font-semibold text-navy-950">{sc.task}</dd></div>
       </dl>
       {sc.indicators.length > 0 && (
         <div className="mt-4">
-          <p className="text-[13px] font-bold text-ink-2">What the judge looks for</p>
+          <p className="text-[13px] font-bold text-ink-2">Indicators</p>
           <ul className="mt-1 grid gap-1 pl-5 text-[15px] [list-style:square] marker:text-gold">{sc.indicators.map((i) => <li key={i}>{i}</li>)}</ul>
         </div>
       )}
@@ -339,8 +332,8 @@ export function PresentEvent() {
         <section className="ledger cut-lg px-6 py-6 pl-[76px] text-white sm:px-10 sm:pl-[96px]">
           <div className="flex flex-wrap items-center justify-between gap-6">
             <div>
-              <p className="font-semiwide text-[15px] font-extrabold text-gold">{ev.name}{title ? `: ${title}` : ''}</p>
-              <h1 className="mt-1 font-wide text-[clamp(28px,4vw,40px)] font-black leading-none">{step === 'prep' ? (roleplay ? 'Read and prepare' : 'Prepare') : mode === 'voice' ? 'You’re on' : roleplay ? 'Type what you’d say' : 'Type your script'}</h1>
+              <p className="font-semiwide text-[15px] font-extrabold text-gold">{ev.name}</p>
+              <h1 className="mt-1 font-wide text-[clamp(28px,4vw,40px)] font-black leading-none">{step === 'prep' ? 'Prep' : mode === 'voice' ? 'You’re on' : 'Type it'}</h1>
               {step === 'present' && mode === 'voice' && (
                 <div className="mt-4 flex items-center gap-3">
                   <span className="inline-block h-3 w-3 animate-pulse rounded-full bg-bad" aria-hidden="true" />
@@ -358,9 +351,8 @@ export function PresentEvent() {
 
         {roleplay && interjections.length > 0 && step === 'present' && (
           <div className="cut mt-5 bg-gold p-6 text-navy-950 animate-rise" role="alert">
-            <p className="text-[13px] font-black">The judge interrupts</p>
+            <p className="text-[13px] font-black">Judge</p>
             <p className="mt-1 font-semiwide text-[20px] font-bold leading-snug">“{interjections[interjections.length - 1].q}”</p>
-            <p className="mt-2 text-[14px] font-semibold">{mode === 'typed' ? 'Answer it in your script, then keep going.' : 'Answer it, then keep going.'}</p>
           </div>
         )}
 
@@ -369,26 +361,25 @@ export function PresentEvent() {
             <ScenarioCard sc={scenario} compact={step === 'present'} />
             {step === 'prep' ? (
               <label className="cut grid content-start gap-2 bg-white p-6 text-[13px] font-bold text-ink-2">
-                Your notes
-                <textarea className={`${input} min-h-56 text-[15px] font-normal`} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Key points, numbers, your recommendation…" />
+                Notes
+                <textarea className={`${input} min-h-56 text-[15px] font-normal`} value={notes} onChange={(e) => setNotes(e.target.value)} />
               </label>
             ) : notes.trim() ? (
-              <div className="cut bg-white p-5"><p className="text-[13px] font-bold text-ink-2">Your notes</p><p className="mt-1 whitespace-pre-wrap text-[15px]">{notes}</p></div>
+              <div className="cut bg-white p-5"><p className="text-[13px] font-bold text-ink-2">Notes</p><p className="mt-1 whitespace-pre-wrap text-[15px]">{notes}</p></div>
             ) : null}
           </div>
         )}
 
         {prompt && !roleplay && (
           <div className="cut mt-5 bg-white p-6">
-            <p className="text-[13px] font-bold text-blue">{isInterview(ev) ? 'The job' : 'Your prompt'}</p>
-            <p className="mt-1 whitespace-pre-wrap text-[17px] text-navy-950">{prompt}</p>
+            <p className="whitespace-pre-wrap text-[17px] text-navy-950">{prompt}</p>
           </div>
         )}
 
         {step === 'present' && mode === 'typed' && (
           <div className="mt-5">
-            <textarea className={`${input} min-h-72 bg-white text-[16px]`} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type what you’d say." aria-label="Your script" />
-            <p className="mt-2 text-[13px] text-ink-2">{plural(typed.trim().split(/\s+/).filter(Boolean).length, 'word')}, about {clock(((typed.trim().split(/\s+/).filter(Boolean).length) / 140) * 60)} spoken</p>
+            <textarea className={`${input} min-h-72 bg-white text-[16px]`} value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Your script" />
+            <p className="mt-2 text-[13px] text-ink-2">{plural(typed.trim().split(/\s+/).filter(Boolean).length, 'word')}</p>
           </div>
         )}
 
@@ -397,8 +388,8 @@ export function PresentEvent() {
         )}
 
         <div className="mt-5 flex flex-wrap gap-3">
-          {step === 'prep' && <button className={btn.gold} onClick={() => void beginPresenting()}>{roleplay ? 'Start the role play now' : 'Start presenting now'}</button>}
-          {step === 'present' && <button className={btn.gold} onClick={() => void finishPresenting()}>{mode === 'voice' ? 'Stop and get scored' : 'Done, get scored'}</button>}
+          {step === 'prep' && <button className={btn.gold} onClick={() => void beginPresenting()}>Start</button>}
+          {step === 'present' && <button className={btn.gold} onClick={() => void finishPresenting()}>Done</button>}
         </div>
         {(error || rec.error) && <div className="mt-5"><Notice tone="bad">{error || rec.error}</Notice></div>}
       </div>
@@ -414,10 +405,10 @@ export function PresentEvent() {
           <div className="grid gap-4">
             <Notice tone="bad">{error}</Notice>
             <div className="flex flex-wrap gap-3">
-              {step === 'transcribing' && talk && <button className={btn.navy} onClick={() => void transcribeTalk(talk)}>Try transcribing again</button>}
-              {step === 'questions' && <button className={btn.navy} onClick={() => void toQuestions()}>Try again</button>}
+              {step === 'transcribing' && talk && <button className={btn.navy} onClick={() => void transcribeTalk(talk)}>Retry</button>}
+              {step === 'questions' && <button className={btn.navy} onClick={() => void toQuestions()}>Retry</button>}
               {step === 'questions' && <button className={btn.quiet} onClick={() => void score([])}>Skip to score</button>}
-              {step === 'scoring' && <button className={btn.navy} onClick={() => void score(qa)}>Try scoring again</button>}
+              {step === 'scoring' && <button className={btn.navy} onClick={() => void score(qa)}>Retry</button>}
               <button className={btn.quiet} onClick={() => { setError(''); setStep('setup'); }}>Start over</button>
             </div>
           </div>
@@ -429,15 +420,10 @@ export function PresentEvent() {
   if (step === 'review' && transcript) {
     return (
       <div className="mx-auto max-w-3xl animate-rise px-5 py-8">
-        <PageHead title="What the judge heard" sub="Fix any misheard words." />
-        <div className="mb-4 flex flex-wrap gap-2">
-          <span className="cut-sm bg-white px-3 py-1.5 text-[14px] font-bold">{clock(transcript.duration)} of {minutes(ev.presentMin || 7)}:00</span>
-          <span className="cut-sm bg-white px-3 py-1.5 text-[14px] font-bold">{transcript.wpm} words per minute</span>
-          {mode === 'voice' && transcript.fillers >= 0 && <span className="cut-sm bg-white px-3 py-1.5 text-[14px] font-bold">{plural(transcript.fillers, 'filler sound')}</span>}
-        </div>
+        <PageHead title="Transcript" />
         <textarea className={`${input} min-h-64 bg-white text-[16px]`} value={transcript.text} onChange={(e) => setTranscript({ ...transcript, text: e.target.value })} aria-label="Transcript" />
         <div className="mt-5 flex flex-wrap gap-3">
-          <button className={btn.gold} onClick={() => void toQuestions()}>{!roleplay && (ev.qaMin > 0 || isInterview(ev)) ? 'Judge questions' : 'Get scored'}</button>
+          <button className={btn.gold} onClick={() => void toQuestions()}>Continue</button>
           <button className={btn.quiet} onClick={() => setStep('setup')}>Start over</button>
         </div>
       </div>
@@ -448,15 +434,14 @@ export function PresentEvent() {
     const q = questions[qi];
     return (
       <div className="mx-auto max-w-3xl animate-rise px-5 py-8">
-        <p className="font-semiwide text-[15px] font-extrabold text-ink-2">{ev.name}: {isInterview(ev) ? 'interview' : 'judge questions'}</p>
+        <p className="font-semiwide text-[15px] font-extrabold text-ink-2">{ev.name}</p>
         <div className="mt-3 flex items-center gap-3">
           <div className="h-1.5 flex-1 bg-navy-100"><div className="h-full bg-gold" style={{ width: `${((qi + 1) / questions.length) * 100}%` }} /></div>
-          <span className="text-[14px] font-bold text-ink-2">{qi + 1} of {questions.length}</span>
+          <span className="text-[14px] font-bold text-ink-2">{qi + 1}/{questions.length}</span>
         </div>
         <article className="cut mt-5 bg-navy-900 p-7 text-white">
-          <p className="text-[13px] font-bold text-gold">The judge asks</p>
-          <h1 className="mt-2 font-semiwide text-[clamp(20px,2.8vw,26px)] font-bold leading-snug">{q}</h1>
-          <button className="mt-4 text-[14px] font-bold text-navy-100 hover:text-white" onClick={() => speak(q)}>Hear it again</button>
+          <h1 className="font-semiwide text-[clamp(20px,2.8vw,26px)] font-bold leading-snug">{q}</h1>
+          <button className="mt-4 text-[14px] font-bold text-navy-100 hover:text-white" onClick={() => speak(q)}>Replay</button>
         </article>
 
         {answerMode === 'voice' ? (
@@ -465,16 +450,15 @@ export function PresentEvent() {
               <>
                 <div className="flex items-center gap-3">
                   <span className="inline-block h-3 w-3 animate-pulse rounded-full bg-bad" aria-hidden="true" />
-                  <span className="font-bold">Answering</span>
                   <span className="font-wide text-2xl font-black tabular-nums text-navy-950">{clock(left)}</span>
                 </div>
-                <button className={btn.gold} onClick={() => void stopAnswer()}>Done answering</button>
+                <button className={btn.gold} onClick={() => void stopAnswer()}>Done</button>
               </>
             ) : busy === 'answer' ? <Loading label="Transcribing…" /> : (
               <>
-                <p className="text-[15px] text-ink-2">You have about {clock(secondsEach)} to answer.</p>
+                <span className="font-wide text-xl font-black tabular-nums text-ink-3">{clock(secondsEach)}</span>
                 <div className="flex gap-2">
-                  <button className={btn.navy} onClick={() => void startAnswer()}>Answer out loud</button>
+                  <button className={btn.navy} onClick={() => void startAnswer()}>Answer</button>
                   <button className={btn.quiet} onClick={() => setAnswerMode('typed')}>Type it</button>
                 </div>
               </>
@@ -482,14 +466,14 @@ export function PresentEvent() {
           </div>
         ) : (
           <div className="mt-5">
-            <textarea className={`${input} min-h-32 bg-white`} value={answerTyped} onChange={(e) => setAnswerTyped(e.target.value)} placeholder="Your answer" aria-label="Your answer" />
+            <textarea className={`${input} min-h-32 bg-white`} value={answerTyped} onChange={(e) => setAnswerTyped(e.target.value)} aria-label="Your answer" />
             <div className="mt-3 flex gap-2">
-              <button className={btn.navy} disabled={!answerTyped.trim()} onClick={() => void saveAnswer(answerTyped.trim())}>{qi + 1 < questions.length ? 'Next question' : 'Get scored'}</button>
+              <button className={btn.navy} disabled={!answerTyped.trim()} onClick={() => void saveAnswer(answerTyped.trim())}>{qi + 1 < questions.length ? 'Next' : 'Score'}</button>
               {recordingSupported() && <button className={btn.quiet} onClick={() => setAnswerMode('voice')}>Answer out loud</button>}
             </div>
           </div>
         )}
-        <button className="mt-4 text-[14px] font-bold text-ink-3 hover:text-navy-950" onClick={() => void saveAnswer('')}>Skip this question</button>
+        <button className="mt-4 text-[14px] font-bold text-ink-3 hover:text-navy-950" onClick={() => void saveAnswer('')}>Skip</button>
         {(error || rec.error) && <div className="mt-5"><Notice tone="bad">{error || rec.error}</Notice></div>}
       </div>
     );
@@ -498,52 +482,41 @@ export function PresentEvent() {
   // Setup
   return (
     <div className="animate-rise">
-      <PageHead title={ev.name} sub={ev.format || undefined} back={{ to: home, label: roleplay ? 'Role plays' : 'Presentations' }} />
+      <PageHead title={ev.name} back={{ to: home, label: roleplay ? 'Role plays' : 'Presentations' }} />
 
       {!ev.ready && <div className="mb-6"><Notice tone="bad">{ev.note || 'Rating sheet not loaded yet.'}</Notice></div>}
 
       {ev.ready && (
         <div className="grid gap-5 lg:grid-cols-[1.3fr_1fr]">
           <section className="cut bg-white p-6">
-            <h2 className="font-semiwide text-xl font-extrabold text-navy-950">Practice run</h2>
-            <p className="mt-1 text-[15px] text-ink-2">{timing(ev)}.</p>
+            <p className="font-wide text-[17px] font-black text-navy-950">{timing(ev)}</p>
 
             {roleplay && (
               <>
-                <label className="mt-5 grid gap-1 text-[13px] font-bold text-ink-2">
-                  Teammates <span className="font-normal">(optional)</span>
-                  <input className={input} value={team} onChange={(e) => setTeam(e.target.value)} placeholder="e.g. Priya, Sam" />
-                </label>
-                {team.trim() && <p className="mt-2 text-[13px] text-ink-2">Say your name when you first speak.</p>}
+                <input className={`${input} mt-5`} value={team} onChange={(e) => setTeam(e.target.value)} placeholder="Teammates (optional)" aria-label="Teammates" />
               </>
             )}
 
             {!isInterview(ev) && !roleplay && (
-              <label className="mt-5 grid gap-1 text-[13px] font-bold text-ink-2">
-                Topic <span className="font-normal">(optional)</span>
-                <input className={input} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. SnackSmart vending" />
-              </label>
+              <input className={`${input} mt-5`} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Topic (optional)" aria-label="Topic" />
             )}
 
             {usesPrompt(ev) && !roleplay && (
               <div className="mt-5">
-                <p className="text-[13px] font-bold text-ink-2">{isInterview(ev) ? 'Practice job posting' : 'Practice prompt'}</p>
-                {prompt ? <p className="mt-2 whitespace-pre-wrap border-l-4 border-gold bg-paper p-4 text-[15px]">{prompt}</p> : null}
+                {prompt ? <p className="whitespace-pre-wrap border-l-4 border-gold bg-paper p-4 text-[15px]">{prompt}</p> : null}
                 <button className={`${btn.quiet} mt-2`} disabled={busy === 'prompt'} onClick={() => void getPrompt()}>
-                  {busy === 'prompt' ? 'Writing one…' : prompt ? 'Get a different one' : isInterview(ev) ? 'Get a job posting' : 'Get a prompt'}
+                  {busy === 'prompt' ? 'Loading…' : prompt ? 'New one' : isInterview(ev) ? 'Get a job posting' : 'Get a prompt'}
                 </button>
-                {ev.prepMin > 0 && <p className="mt-2 text-[13px] text-ink-2">You’ll get {minutes(ev.prepMin)} minutes to prepare after you start.</p>}
               </div>
             )}
 
             {!isInterview(ev) && !roleplay && !/impromptu|public speaking/i.test(ev.name) && (
               <div className="mt-5">
-                <p className="text-[13px] font-bold text-ink-2">Slides <span className="font-normal">(optional PDF)</span></p>
                 {slides ? (
-                  <p className="mt-2 text-[14px]"><b>{slides.name}</b> added, {plural(slides.words, 'word')} of text. <button className={btn.link} onClick={() => setSlides(null)}>Remove</button></p>
+                  <p className="text-[14px]"><b>{slides.name}</b> <button className={btn.link} onClick={() => setSlides(null)}>Remove</button></p>
                 ) : (
-                  <label className={`${btn.quiet} mt-2 cursor-pointer`}>
-                    {busy === 'slides' ? 'Reading your slides…' : 'Add slides (PDF)'}
+                  <label className={`${btn.quiet} cursor-pointer`}>
+                    {busy === 'slides' ? 'Reading…' : 'Add slides'}
                     <input type="file" accept="application/pdf" className="sr-only" disabled={busy === 'slides'} onChange={(e) => void addSlides(e.target.files?.[0])} />
                   </label>
                 )}
@@ -551,8 +524,8 @@ export function PresentEvent() {
             )}
 
             <fieldset className="mt-6">
-              <legend className="text-[13px] font-bold text-ink-2">How you’ll present</legend>
-              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <legend className="sr-only">How you’ll present</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
                 {([['voice', 'Out loud'], ['typed', 'Type it']] as const).map(([m, label]) => (
                   <button key={m} role="radio" aria-checked={mode === m} disabled={m === 'voice' && !recordingSupported()} onClick={() => setMode(m)}
                     className={`cut-sm px-4 py-3 text-left ${mode === m ? 'bg-navy-900 text-white' : 'bg-paper text-ink hover:bg-navy-100'} disabled:opacity-50`}>
@@ -563,9 +536,8 @@ export function PresentEvent() {
             </fieldset>
 
             <button className={`${btn.gold} mt-6`} disabled={!!busy} onClick={() => void start()}>
-              {busy === 'scenario' ? 'Writing your scenario…' : roleplay ? 'Get my scenario' : ev.prepMin && usesPrompt(ev) ? 'Start prep time' : 'Start presenting'}
+              {busy === 'scenario' ? 'Loading…' : 'Start'}
             </button>
-            {mode === 'voice' && <p className="mt-3 text-[13px] text-ink-2">Audio isn’t saved.</p>}
             {(error || rec.error) && <div className="mt-4"><Notice tone="bad">{error || rec.error}</Notice></div>}
           </section>
 
@@ -577,7 +549,7 @@ export function PresentEvent() {
             <ul className="mt-3 divide-y divide-line">
               {ev.criteria.map((c) => (
                 <li key={c.name} className="flex justify-between gap-4 py-2.5 text-[14px]">
-                  <span><b className="text-navy-950">{c.name}</b><span className="block text-ink-2">{c.description}</span></span>
+                  <span className="font-semibold text-navy-950">{c.name}</span>
                   <span className="shrink-0 font-black text-navy-900">{c.points}</span>
                 </li>
               ))}
@@ -589,12 +561,12 @@ export function PresentEvent() {
 
       {ev.history.length > 0 && (
         <section className="mt-10">
-          <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Your runs</h2>
+          <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Past runs</h2>
           <ul className="cut mt-4 divide-y divide-line bg-white">
             {ev.history.map((h) => (
               <li key={h.id}>
                 <Link to={`${home}/result/${h.id}`} className="flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-navy-100/50">
-                  <span><span className="block font-bold text-navy-950">{h.title || ev.name}</span><span className="text-[13px] text-ink-2">{shortDate(h.submitted)}, {clock(h.seconds)}</span></span>
+                  <span className="font-bold text-navy-950">{shortDate(h.submitted)}</span>
                   <span className="font-wide text-xl font-black text-navy-900">{h.pct}%</span>
                 </Link>
               </li>
@@ -621,143 +593,111 @@ export function PresentResultPage() {
   const [error, setError] = useState('');
   useEffect(() => { if (!res) api.present.result(id).then(setRes).catch((e) => setError(errorText(e))); }, [id, res]);
   if (error) return <Notice tone="bad">{error}</Notice>;
-  if (!res) return <Loading label="Loading your scores…" />;
+  if (!res) return <Loading label="Loading…" />;
 
   const judged = res.criteria.filter((c) => c.judged);
   const notJudged = res.criteria.filter((c) => !c.judged);
   const over = res.seconds - res.limitSeconds;
-  const verdict = res.pct >= 90 ? 'Competition-ready.' : res.pct >= 75 ? 'Strong run.' : res.pct >= 60 ? 'Getting there.' : 'Keep practicing.';
+  const typed = res.mode === 'typed';
+  const paceOff = !typed && (res.wpm > 170 || res.wpm < 110);
+  const stats: [string, string, boolean][] = [
+    ['Time', `${clock(res.seconds)} / ${clock(res.limitSeconds)}`, over > 0],
+    ...(typed ? [] : [
+      ['Pace', `${res.wpm} wpm`, paceOff] as [string, string, boolean],
+      ...(res.fillers >= 0 ? [['Fillers', String(res.fillers), false] as [string, string, boolean]] : []),
+      ...(res.pauses >= 0 ? [['Pauses', String(res.pauses), false] as [string, string, boolean]] : []),
+    ]),
+  ];
+  const covered = res.coverage || [];
 
   return (
     <div className="animate-rise">
       <section className="ledger cut-lg grid gap-6 px-6 py-8 pl-[76px] text-white sm:px-10 sm:pl-[96px] md:grid-cols-[auto_1fr] md:items-end">
         <div className="font-wide text-[clamp(72px,11vw,136px)] font-black leading-[0.8] tracking-tight text-gold">{res.pct}%</div>
         <div>
-          <p className="font-semiwide text-[15px] font-extrabold text-navy-200">{res.eventName}{res.title ? `: ${res.title}` : ''}</p>
-          <h1 className="mt-2 font-wide text-[clamp(28px,4vw,42px)] font-black leading-none">{verdict}</h1>
-          <p className="mt-3 text-[17px] text-navy-100">{res.score} of {res.max} points</p>
+          <h1 className="font-wide text-[clamp(22px,3vw,32px)] font-black leading-tight">{res.eventName}</h1>
+          <p className="mt-2 text-[17px] text-navy-100">{res.score}/{res.max} points</p>
         </div>
       </section>
 
-      <div className="mt-6 grid gap-3 sm:grid-cols-4">
-        {[
-          ['Time', `${clock(res.seconds)} of ${clock(res.limitSeconds)}`, over > 0 ? `${clock(over)} over the limit` : res.seconds < res.limitSeconds * 0.6 ? 'Under the limit' : 'Within the limit'],
-          ['Pace', res.mode === 'typed' ? 'Not measured' : `${res.wpm} words/min`, res.mode === 'typed' ? 'Typed script' : res.wpm > 170 ? 'Fast. Aim for 130 to 160.' : res.wpm < 110 ? 'Slow. Aim for 130 to 160.' : 'Good pace'],
-          ['Filler sounds', res.mode === 'typed' || res.fillers < 0 ? 'Not measured' : String(res.fillers), res.mode === 'typed' ? 'Typed script' : res.fillers < 0 ? 'Typed' : 'Um, uh, and similar'],
-          ['Long pauses', res.mode === 'typed' || res.pauses < 0 ? 'Not measured' : String(res.pauses), res.mode === 'typed' ? 'Typed script' : res.pauses < 0 ? 'Typed' : '3+ seconds'],
-        ].map(([label, value, note]) => (
-          <div key={label} className="cut bg-white p-4">
-            <div className="text-[13px] font-bold text-ink-2">{label}</div>
-            <div className="mt-1 font-wide text-xl font-black text-navy-950">{value}</div>
-            <div className={`mt-1 text-[13px] ${label === 'Time' && over > 0 ? 'font-bold text-bad' : 'text-ink-2'}`}>{note}</div>
+      <div className="mt-6 flex flex-wrap items-center gap-x-8 gap-y-3">
+        {stats.map(([label, value, warn]) => (
+          <div key={label}>
+            <div className="text-[12px] font-bold text-ink-3">{label}</div>
+            <div className={`font-wide text-xl font-black tabular-nums ${warn ? 'text-bad' : 'text-navy-950'}`}>{value}</div>
           </div>
         ))}
+        <Link to={`${base(res.kind || 'presentation')}/${res.eventId}`} className={`${btn.gold} ml-auto`}>Again</Link>
       </div>
 
-      <div className="mt-6 flex flex-wrap gap-3">
-        <Link to={`${base(res.kind || 'presentation')}/${res.eventId}`} className={btn.gold}>{res.kind === 'roleplay' ? 'Try a new scenario' : 'Practice again'}</Link>
-        <Link to={base(res.kind || 'presentation')} className={btn.quiet}>{res.kind === 'roleplay' ? 'Role plays' : 'Presentations'}</Link>
-      </div>
-
-      {res.summary && <p className="cut mt-8 bg-white p-6 text-[17px] leading-relaxed text-navy-950">“{res.summary}”</p>}
-
-      <div className="mt-6 grid gap-5 md:grid-cols-2">
-        <section className="cut bg-white p-6">
-          <h2 className="font-semiwide text-lg font-extrabold text-good">What worked</h2>
-          <ul className="mt-2 grid gap-2 pl-5 text-[15px] [list-style:square] marker:text-good">{res.strengths.map((s) => <li key={s}>{s}</li>)}</ul>
+      {res.improvements.length > 0 && (
+        <section className="cut mt-8 bg-white p-6">
+          <h2 className="font-semiwide text-lg font-extrabold text-bad">Fix first</h2>
+          <ol className="mt-2 grid list-decimal gap-1.5 pl-5 text-[15px]">{res.improvements.map((s) => <li key={s}>{s}</li>)}</ol>
         </section>
-        <section className="cut bg-white p-6">
-          <h2 className="font-semiwide text-lg font-extrabold text-bad">Fix these first</h2>
-          <ol className="mt-2 grid list-decimal gap-2 pl-5 text-[15px]">{res.improvements.map((s) => <li key={s}>{s}</li>)}</ol>
-        </section>
-      </div>
+      )}
 
-      {res.coverage && res.coverage.length > 0 && (
-        <section className="mt-12">
-          <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Performance indicators</h2>
-          <p className="mt-1 text-ink-2">{res.coverage.filter((c) => c.covered).length} of {res.coverage.length} covered</p>
-          <ul className="cut mt-4 divide-y divide-line bg-white">
-            {res.coverage.map((c) => (
-              <li key={c.name} className="flex gap-3 px-5 py-3.5">
-                <span className={`cut-sm grid h-7 w-7 shrink-0 place-items-center text-[13px] font-black ${c.covered ? 'bg-good text-white' : 'bg-bad-100 text-bad'}`} aria-hidden="true">{c.covered ? '✓' : '–'}</span>
-                <span><b className="text-navy-950">{c.name}</b><span className="sr-only">{c.covered ? ', covered' : ', missed'}</span>{c.note ? <span className="block text-[14px] text-ink-2">{c.note}</span> : null}</span>
+      {covered.length > 0 && (
+        <section className="mt-10">
+          <h2 className="font-semiwide text-xl font-extrabold text-navy-950">Indicators <span className="text-ink-3">{covered.filter((c) => c.covered).length}/{covered.length}</span></h2>
+          <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+            {covered.map((c) => (
+              <li key={c.name} className="flex items-center gap-3 text-[15px]">
+                <span className={`grid h-6 w-6 shrink-0 place-items-center text-[12px] font-black ${c.covered ? 'bg-good text-white' : 'bg-bad-100 text-bad'}`} aria-hidden="true">{c.covered ? '✓' : '–'}</span>
+                <span className="font-semibold text-navy-950">{c.name}<span className="sr-only">{c.covered ? ', covered' : ', missed'}</span></span>
               </li>
             ))}
           </ul>
         </section>
       )}
 
-      <section className="mt-12">
-        <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Rating sheet</h2>
-        <div className="mt-4 grid gap-3">
+      <section className="mt-10">
+        <h2 className="font-semiwide text-xl font-extrabold text-navy-950">Rating sheet</h2>
+        <ul className="mt-3 divide-y divide-line">
           {judged.map((c) => {
             const pct = c.max ? Math.round(((c.points || 0) / c.max) * 100) : 0;
             return (
-              <div key={c.name} className="cut bg-white p-5">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <li key={c.name} className="py-3.5">
+                <div className="grid items-center gap-x-4 gap-y-1 sm:grid-cols-[minmax(0,1fr)_200px_56px]">
                   <span className="font-bold text-navy-950">{c.name}</span>
-                  <span className="font-wide text-lg font-black text-navy-900">{c.points}/{c.max}</span>
+                  <Bar pct={pct} />
+                  <span className="text-right font-wide font-black tabular-nums text-navy-900">{c.points}/{c.max}</span>
                 </div>
-                <div className="mt-2"><Bar pct={pct} /></div>
-                {c.evidence && <p className="mt-3 border-l-4 border-gold pl-3 text-[15px] italic text-ink-2">“{c.evidence}”</p>}
-                {c.feedback && <p className="mt-2 text-[15px] text-ink">{c.feedback}</p>}
-              </div>
+                {c.feedback && <p className="mt-1 text-[14px] text-ink-2">{c.feedback}</p>}
+              </li>
             );
           })}
-        </div>
-        {notJudged.length > 0 && (
-          <div className="cut mt-5 bg-navy-100 p-5">
-            <h3 className="font-bold text-navy-950">Judged in person, not scored</h3>
-            <ul className="mt-3 grid gap-2 text-[15px]">
-              {notJudged.map((c) => <li key={c.name}><b>{c.name}</b> ({c.max} points){c.feedback ? `: ${c.feedback}` : ''}</li>)}
-            </ul>
-          </div>
-        )}
+        </ul>
+        {notJudged.length > 0 && <p className="mt-3 text-[14px] text-ink-3">Not scored: {notJudged.map((c) => c.name).join(', ')}</p>}
       </section>
 
-      {res.qa.length > 0 && (
-        <section className="mt-12">
-          <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Judge questions</h2>
-          <ol className="mt-4 grid gap-3">
-            {res.qa.map((x, i) => (
-              <li key={i} className="cut bg-white p-5">
-                <p className="font-bold text-navy-950">Q{i + 1}. {x.q}</p>
-                <p className="mt-2 text-[15px] text-ink-2">{x.a || <i>Skipped</i>}</p>
-              </li>
-            ))}
-          </ol>
-        </section>
-      )}
-
-      {res.interjections && res.interjections.length > 0 && (
-        <section className="mt-12">
-          <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Interruptions</h2>
-          <ul className="mt-4 grid gap-3">
-            {res.interjections.map((x, i) => (
-              <li key={i} className="cut bg-white p-5"><p className="font-bold text-navy-950">“{x.q}”</p><p className="mt-1 text-[14px] text-ink-2">At {clock(x.at)}</p></li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {res.scenario && (
-        <section className="mt-12">
-          <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">The scenario</h2>
-          <div className="mt-4"><ScenarioCard sc={res.scenario} /></div>
-        </section>
-      )}
-
-      {res.prompt && (
-        <section className="mt-12">
-          <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Your prompt</h2>
-          <p className="cut mt-4 whitespace-pre-wrap bg-white p-5 text-[15px]">{res.prompt}</p>
-        </section>
-      )}
-
-      <details className="cut mt-12 bg-white p-6">
-        <summary className="cursor-pointer font-semiwide text-lg font-extrabold text-navy-950">Transcript</summary>
-        <p className="mt-4 whitespace-pre-wrap text-[15px] leading-relaxed">{highlightFillers(res.transcript)}</p>
-      </details>
+      <div className="mt-10 grid gap-3">
+        {(res.qa.length > 0 || (res.interjections && res.interjections.length > 0)) && (
+          <details className="cut bg-white p-5">
+            <summary className="cursor-pointer font-semiwide font-extrabold text-navy-950">Judge questions</summary>
+            <ol className="mt-3 grid gap-3 text-[15px]">
+              {(res.interjections || []).map((x, i) => <li key={'i' + i}><b className="text-navy-950">{x.q}</b> <span className="text-ink-3">({clock(x.at)})</span></li>)}
+              {res.qa.map((x, i) => <li key={i}><b className="text-navy-950">{x.q}</b><p className="mt-1 text-ink-2">{x.a || '—'}</p></li>)}
+            </ol>
+          </details>
+        )}
+        {res.scenario && (
+          <details className="cut bg-white p-5">
+            <summary className="cursor-pointer font-semiwide font-extrabold text-navy-950">Scenario</summary>
+            <div className="mt-3"><ScenarioCard sc={res.scenario} /></div>
+          </details>
+        )}
+        {res.prompt && (
+          <details className="cut bg-white p-5">
+            <summary className="cursor-pointer font-semiwide font-extrabold text-navy-950">Prompt</summary>
+            <p className="mt-3 whitespace-pre-wrap text-[15px]">{res.prompt}</p>
+          </details>
+        )}
+        <details className="cut bg-white p-5">
+          <summary className="cursor-pointer font-semiwide font-extrabold text-navy-950">Transcript</summary>
+          <p className="mt-3 whitespace-pre-wrap text-[15px] leading-relaxed">{highlightFillers(res.transcript)}</p>
+        </details>
+      </div>
     </div>
   );
 }

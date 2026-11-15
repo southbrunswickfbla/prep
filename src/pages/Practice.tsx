@@ -2,8 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useData } from '../lib/data';
 import { api, errorText } from '../lib/api';
-import { mainSite } from '../lib/config';
-import { eventMastery, LEVEL_LABEL, LEVELS, plural, savedLevel, saveLevel, topicMastery } from '../lib/format';
+import { eventMastery, LEVEL_LABEL, LEVELS, savedLevel, saveLevel, topicMastery } from '../lib/format';
 import { CONNECT_URL, STUDY_LABEL, STUDY_LINKS } from '../data/studyLinks';
 import { Bar, btn, External, Loading, Notice, PageHead } from '../components/Layout';
 import { RowSections, ScorePip } from '../components/Bits';
@@ -48,7 +47,7 @@ export function EventList() {
           const best = LEVELS.map((l) => data.bests.find((b) => b.eventId === e.id && b.level === l.id)).filter(Boolean).pop();
           return {
             key: e.id, to: `/practice/${e.id}`, name: e.name, dim: !e.topics.length,
-            meta: !e.topics.length ? 'Loading topics' : best ? `${best.level.toUpperCase()} test best ${best.best}%` : m.attempts ? `${plural(m.attempts, 'question')} answered` : `${plural(e.topics.length, 'topic')}`,
+            meta: !e.topics.length ? 'Loading' : best ? `${best.level.toUpperCase()} best ${best.best}%` : undefined,
             right: <ScorePip pct={m.pct} />,
           };
         }),
@@ -58,7 +57,6 @@ export function EventList() {
 }
 
 function LevelPicker({ value, onChange }: { value: Level; onChange: (l: Level) => void }) {
-  const current = LEVELS.find((l) => l.id === value)!;
   return (
     <div>
       <div role="radiogroup" aria-label="Level" className="inline-grid grid-cols-3 border-[1.5px] border-navy-900">
@@ -72,7 +70,6 @@ function LevelPicker({ value, onChange }: { value: Level; onChange: (l: Level) =
           );
         })}
       </div>
-      <p className="mt-2 text-[13px] text-ink-2">{current.name} · {current.desc}</p>
     </div>
   );
 }
@@ -110,7 +107,7 @@ export function EventDetail() {
   if (loading && !data) return <Loading />;
   if (error && !data) return <Notice tone="bad">{error}</Notice>;
   if (!data) return null;
-  if (!event) return <Notice tone="bad">That event isn’t available. <Link to="/practice" className={btn.link}>See all events</Link></Notice>;
+  if (!event) return <Notice tone="bad">Not found. <Link to="/practice" className={btn.link}>Tests</Link></Notice>;
 
   const ready = event.topics.length > 0;
   const study = STUDY_LINKS[event.name];
@@ -118,13 +115,13 @@ export function EventDetail() {
   const lv = LEVEL_LABEL[level];
   const modes: { mode: Mode; title: string; body: string; note?: string; disabled?: boolean }[] = [
     { mode: 'drill', title: 'Quick drill', body: '10 questions' },
-    { mode: 'weak', title: 'Weak spots', body: 'Your weakest topics', note: practiced ? undefined : 'Do a quick drill first.', disabled: !practiced },
-    { mode: 'review', title: 'Mistakes', body: 'Questions you missed', note: missed ? `${missed} waiting` : 'Nothing to review', disabled: !missed },
+    { mode: 'weak', title: 'Weak spots', body: '', disabled: !practiced },
+    { mode: 'review', title: missed ? `Mistakes (${missed})` : 'Mistakes', body: '', disabled: !missed },
   ];
 
   return (
     <div className="animate-rise">
-      <PageHead title={event.name} sub={event.category || undefined} back={{ to: '/practice', label: 'Tests' }} />
+      <PageHead title={event.name} back={{ to: '/practice', label: 'Tests' }} />
 
       {!ready && <Notice>Topics are loading.</Notice>}
       {startError && <div className="mb-5"><Notice tone="bad">{startError}</Notice></div>}
@@ -137,18 +134,18 @@ export function EventDetail() {
               <LevelPicker value={level} onChange={pickLevel} />
               <div className="mt-5 grid gap-3 sm:grid-cols-2">
                 <button className={`${btn.gold} justify-between py-3.5`} disabled={!!starting} onClick={() => start('drill')}>
-                  <span className="text-left"><span className="block">{starting === 'drill' ? 'Starting…' : 'Quick drill'}</span><span className="block text-[12px] font-semibold text-navy-900/75">10 questions</span></span>
+                  <span>{starting === 'drill' ? 'Starting…' : 'Quick drill'}</span>
                   <span aria-hidden="true">→</span>
                 </button>
                 <button className={`${btn.navy} justify-between py-3.5`} disabled={!!starting || event.bank < 10} onClick={() => start('full')}>
-                  <span className="text-left"><span className="block">{starting === 'full' ? 'Starting…' : `Full ${lv} test`}</span><span className="block text-[12px] font-semibold text-navy-200">{event.bank >= 100 ? '100 questions, 50 minutes' : event.bank >= 10 ? `${Math.min(100, event.bank)} questions so far` : 'Not ready yet'}</span></span>
+                  <span>{starting === 'full' ? 'Starting…' : event.bank < 10 ? 'Full test (not ready)' : `Full ${lv} test`}</span>
                   <span aria-hidden="true">→</span>
                 </button>
               </div>
               <ul className="mt-4 divide-y divide-line border-t border-line">
                 {modes.filter((m) => m.mode !== 'drill').map((m) => (
                   <li key={m.mode} className="flex items-center justify-between gap-3 py-3">
-                    <span className="min-w-0"><span className="block font-bold text-navy-950">{m.title}</span><span className="block text-[13px] text-ink-2">{m.note || m.body}</span></span>
+                    <span className="font-bold text-navy-950">{m.title}</span>
                     <button className={btn.quiet} disabled={!!starting || m.disabled} onClick={() => start(m.mode)}>{starting === m.mode ? 'Starting…' : 'Start'}</button>
                   </li>
                 ))}
@@ -157,7 +154,7 @@ export function EventDetail() {
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {LEVELS.filter((l) => bests.some((b) => b.level === l.id)).map((l) => {
                     const b = bests.find((x) => x.level === l.id)!;
-                    return <span key={l.id} className="bg-navy-100 px-2 py-1 text-[12px] font-bold text-navy-900">{l.label} test best {b.best}%, last {b.last}%</span>;
+                    return <span key={l.id} className="bg-navy-100 px-2 py-1 text-[12px] font-bold text-navy-900">{l.label} best {b.best}%</span>;
                   })}
                 </div>
               )}
@@ -166,14 +163,11 @@ export function EventDetail() {
               {event.guide && <External href={event.guide} className={btn.link}>Guidelines</External>}
               {study && <External href={study.url} className={btn.link}>{STUDY_LABEL[study.kind]}</External>}
               <External href={CONNECT_URL} className={btn.link}>Sample questions</External>
-              <External href={mainSite.competitions(event.name)} className={btn.link}>Chapter site</External>
             </div>
           </section>
 
           <section>
-            <div className="flex items-baseline justify-between border-b-[3px] border-navy-900 pb-2">
-              <h2 className="font-wide text-[18px] font-black text-navy-950">Topics</h2>
-            </div>
+            <h2 className="border-b-[3px] border-navy-900 pb-2 font-wide text-[18px] font-black text-navy-950">Topics</h2>
             <ul className="divide-y divide-line">
               {event.topics.map((t) => {
                 const m = topicMastery(data.mastery, event.id, t.name);
@@ -181,7 +175,7 @@ export function EventDetail() {
                   <li key={t.name} className="py-3">
                     <div className="flex items-baseline justify-between gap-3">
                       <span className="min-w-0 font-bold text-navy-950">{t.name}</span>
-                      <span className="shrink-0 text-[13px] font-bold tabular-nums text-ink-2">{m.pct === null ? 'Not tried' : `${m.pct}%`}</span>
+                      <span className="shrink-0 text-[13px] font-bold tabular-nums text-ink-2">{m.pct === null ? '' : `${m.pct}%`}</span>
                     </div>
                     <div className="mt-2 flex items-center gap-4">
                       <div className="flex-1"><Bar pct={m.pct} /></div>
@@ -190,7 +184,6 @@ export function EventDetail() {
                         {starting === 'drill' + t.name ? 'Starting…' : 'Drill'}
                       </button>
                     </div>
-                    {t.items ? <div className="mt-1 text-[12px] text-ink-3">{t.items} on the test</div> : null}
                   </li>
                 );
               })}

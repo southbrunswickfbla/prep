@@ -3,28 +3,25 @@ import { Link } from 'react-router';
 import { useAuth } from '../lib/auth';
 import { useData } from '../lib/data';
 import { CLIENT_ID, DEMO, RCE_TESTING_DATE } from '../lib/config';
-import { daysUntil, eventMastery, LEVEL_LABEL, longDate, MODE_LABEL, shortDate } from '../lib/format';
+import { daysUntil, eventMastery } from '../lib/format';
 import { Bar, btn, Loading, Notice } from '../components/Layout';
 import { AnswerSheet, ModeTiles, ScorePip } from '../components/Bits';
 
-function Countdown({ onDark = true }: { onDark?: boolean }) {
+function Countdown() {
   const days = daysUntil(RCE_TESTING_DATE);
   if (days < 0) return null;
   return (
-    <div className="cut inline-flex items-center gap-4 bg-gold py-3 pl-4 pr-6 text-navy-950">
-      <span className="font-wide text-[38px] font-black leading-none tabular-nums">{days}</span>
-      <span className="leading-tight">
-        <span className="block text-[15px] font-black">{days === 0 ? 'RCE testing is today' : `${days === 1 ? 'day' : 'days'} to RCE testing`}</span>
-        <span className={`block text-[13px] font-semibold ${onDark ? 'text-navy-900/75' : 'text-navy-900/75'}`}>{longDate(RCE_TESTING_DATE)}</span>
-      </span>
+    <div className="cut inline-flex items-center gap-3 bg-gold py-2.5 pl-4 pr-5 text-navy-950">
+      <span className="font-wide text-[34px] font-black leading-none tabular-nums">{days}</span>
+      <span className="text-[15px] font-black leading-tight">{days === 0 ? 'RCE is today' : `${days === 1 ? 'day' : 'days'} to RCE`}</span>
     </div>
   );
 }
 
 const MODES = [
-  { to: '/practice', count: '45', title: 'Tests', line: 'RCE to NLC difficulty.' },
-  { to: '/present', count: '32', title: 'Presentations', line: 'Scored on the official rating sheet.' },
-  { to: '/roleplay', count: '12', title: 'Role plays', line: 'A new scenario every time.' },
+  { to: '/practice', count: '45', title: 'Tests' },
+  { to: '/present', count: '32', title: 'Presentations' },
+  { to: '/roleplay', count: '12', title: 'Role plays' },
 ];
 
 export function Landing() {
@@ -37,12 +34,10 @@ export function Landing() {
       <section className="ledger cut-lg grid gap-10 overflow-hidden px-6 py-12 pl-[72px] text-white sm:px-10 sm:pl-[100px] lg:grid-cols-[1fr_auto] lg:items-center lg:py-12 short:py-8">
         <div className="animate-rise">
           <h1 className="font-wide text-[clamp(40px,6.2vw,80px)] font-black leading-[0.9] tracking-[-0.03em]">Practice like<br />it’s RCE.</h1>
-          <p className="mt-6 max-w-[34ch] text-[19px] leading-snug text-navy-100">Tests, presentations, and role plays for every FBLA event.</p>
-          <div className="mt-8 flex flex-wrap items-center gap-4">
+          <div className="mt-8">
             {DEMO
               ? <button className={btn.gold} onClick={demoSignIn}>Try the demo</button>
               : CLIENT_ID ? <div ref={btnRef} className="min-h-[44px]" /> : null}
-            {!DEMO && <span className="text-[14px] text-navy-200">School account only.</span>}
           </div>
           {error && <div className="mt-5 max-w-xl"><Notice tone="bad">{error}</Notice></div>}
           <div className="mt-10"><Countdown /></div>
@@ -69,66 +64,33 @@ export function Dashboard() {
 
   return (
     <div>
-      <section className="ledger cut-lg flex flex-wrap items-end justify-between gap-6 px-6 py-8 pl-[72px] text-white sm:px-10 sm:pl-[100px] short:py-7">
-        <h1 className="font-wide text-[clamp(30px,4.4vw,52px)] font-black leading-[0.95] tracking-[-0.03em]">Welcome back,<br />{profile?.givenName || 'friend'}.</h1>
+      <section className="ledger cut-lg flex flex-wrap items-center justify-between gap-6 px-6 py-7 pl-[72px] text-white sm:px-10 sm:pl-[100px]">
+        <h1 className="font-wide text-[clamp(30px,4.4vw,48px)] font-black leading-none tracking-[-0.03em]">Hi, {profile?.givenName || 'there'}.</h1>
         <Countdown />
       </section>
 
       <div className="mt-6"><ModeTiles modes={MODES} /></div>
 
-      <div className="mt-14 grid gap-12 lg:grid-cols-[1.5fr_1fr]">
-        <section>
-          <div className="flex items-baseline justify-between border-b-[3px] border-navy-900 pb-2">
-            <h2 className="font-wide text-[19px] font-black text-navy-950">Your tests</h2>
-            <Link to="/progress" className="text-[14px] font-bold text-blue hover:underline">Progress</Link>
-          </div>
-          {practiced.length === 0 ? (
-            <div className="py-8">
-              <p className="text-[16px] text-ink-2">No tests yet.</p>
-              <Link to="/practice" className={`${btn.navy} mt-4`}>Pick a test</Link>
-            </div>
-          ) : (
-            <ul>
-              {practiced.map(({ e, m, missed }) => (
-                <li key={e.id} className="border-b border-line py-4">
-                  <div className="flex items-center justify-between gap-4">
-                    <Link to={`/practice/${e.id}`} className="min-w-0 truncate text-[16px] font-bold text-navy-950 hover:text-blue">{e.name}</Link>
-                    <ScorePip pct={m.pct} />
-                  </div>
-                  <div className="mt-2.5"><Bar pct={m.pct} /></div>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <Link to={`/practice/${e.id}?go=weak`} className={btn.quiet}>Weak spots</Link>
-                    {missed > 0 && <Link to={`/practice/${e.id}?go=review`} className={btn.quiet}>Review {missed} missed</Link>}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
+      {practiced.length > 0 && (
+        <section className="mt-12">
+          <h2 className="border-b-[3px] border-navy-900 pb-2 font-wide text-[19px] font-black text-navy-950">Your tests</h2>
+          <ul className="grid md:grid-cols-2 md:gap-x-10">
+            {practiced.map(({ e, m, missed }) => (
+              <li key={e.id} className="border-b border-line py-3.5">
+                <div className="flex items-center justify-between gap-4">
+                  <Link to={`/practice/${e.id}`} className="min-w-0 truncate text-[16px] font-bold text-navy-950 hover:text-blue">{e.name}</Link>
+                  <ScorePip pct={m.pct} />
+                </div>
+                <div className="mt-2 flex items-center gap-4">
+                  <div className="flex-1"><Bar pct={m.pct} /></div>
+                  <Link to={`/practice/${e.id}?go=weak`} className="text-[13px] font-bold text-blue hover:underline">Weak spots</Link>
+                  {missed > 0 && <Link to={`/practice/${e.id}?go=review`} className="text-[13px] font-bold text-blue hover:underline">{missed} missed</Link>}
+                </div>
+              </li>
+            ))}
+          </ul>
         </section>
-
-        <section>
-          <div className="border-b-[3px] border-navy-900 pb-2">
-            <h2 className="font-wide text-[19px] font-black text-navy-950">Recent</h2>
-          </div>
-          {data.recent.length === 0 ? (
-            <p className="py-8 text-[16px] text-ink-2">Nothing yet.</p>
-          ) : (
-            <ul>
-              {data.recent.slice(0, 8).map((r) => (
-                <li key={r.id} className="border-b border-line">
-                  <Link to={`/results/${r.id}`} className="group -mx-2 flex items-center justify-between gap-3 px-2 py-3 hover:bg-white">
-                    <span className="min-w-0">
-                      <span className="block truncate font-bold text-navy-950 group-hover:text-blue">{r.eventName}</span>
-                      <span className="text-[13px] text-ink-2">{MODE_LABEL[r.mode]}{r.mode !== 'review' && r.level ? `, ${LEVEL_LABEL[r.level]}` : ''}, {shortDate(r.submitted)}</span>
-                    </span>
-                    <ScorePip pct={r.pct} />
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
+      )}
     </div>
   );
 }

@@ -48,10 +48,10 @@ export const STUDY_LINKS: Record<string, StudyLink> = {
 };
 
 export const STUDY_LABEL: Record<StudyLink['kind'], string> = {
-  megafolder: 'Chapter study folder',
-  tests: 'Test Frenzy practice tests',
-  flashcards: 'Quizlet flashcards',
-  video: 'Sample presentation video',
+  megafolder: 'Study folder',
+  tests: 'Practice tests',
+  flashcards: 'Flashcards',
+  video: 'Sample video',
 };
 
 /** FBLA posts official sample test items in FBLA Connect (members sign in with their FBLA account). */

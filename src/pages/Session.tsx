@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { api, errorText } from '../lib/api';
 import { useData } from '../lib/data';
-import { clock, LETTERS, LEVEL_LABEL, MODE_LABEL, plural } from '../lib/format';
+import { clock, LETTERS, plural } from '../lib/format';
 import { btn, Notice, useFocusMode } from '../components/Layout';
 import { SESSION_KEY } from './Practice';
 import type { Question, StartRes } from '../types';
@@ -43,7 +43,7 @@ function Report({ q }: { q: Question }) {
       <button className={btn.quiet} disabled={state === 'sending'} onClick={async () => {
         setState('sending');
         try { await api.flag(q.id, reason); setState('sent'); } catch { setState('error'); }
-      }}>{state === 'sending' ? 'Sending…' : 'Send report'}</button>
+      }}>{state === 'sending' ? 'Sending…' : 'Send'}</button>
       <button className="text-[14px] font-bold text-ink-3" onClick={() => setOpen(false)}>Cancel</button>
       {state === 'error' && <span className="text-[14px] font-semibold text-bad">Couldn’t send. Try again.</span>}
     </div>
@@ -157,7 +157,6 @@ export function Session() {
   const checkedCount = Object.keys(s.checked).length;
   const flaggedForReview = s.review.includes(q.id);
   const lowTime = remaining !== null && remaining < 300;
-  const subtitle = `${MODE_LABEL[s.start.mode]}${s.start.mode !== 'review' && s.start.level ? `, ${LEVEL_LABEL[s.start.level]}` : ''}`;
 
   const action = isFull ? (
     <div className="flex flex-wrap items-center gap-2">
@@ -186,13 +185,12 @@ export function Session() {
             <div className={`font-wide text-[34px] font-black leading-none tabular-nums lg:text-[52px] ${lowTime ? 'text-bad' : 'text-gold'}`}>{remaining !== null ? clock(remaining) : clock(elapsed)}</div>
           </div>
           <div className="text-right lg:mt-6 lg:text-left">
-            <div className="text-[12px] font-bold text-navy-200">{isFull ? 'Answered' : 'Right so far'}</div>
+            <div className="text-[12px] font-bold text-navy-200">{isFull ? 'Answered' : 'Score'}</div>
             <div className="font-wide text-[22px] font-black tabular-nums lg:text-[28px]">{isFull ? `${answered}/${total}` : `${right}/${checkedCount}`}</div>
           </div>
         </div>
         {isFull && (
           <div className="mt-6 hidden lg:block">
-            <div className="text-[12px] font-bold text-navy-200">Questions</div>
             <div className="mt-2 grid grid-cols-6 gap-1" aria-label="Jump to a question">
               {s.start.questions.map((x, i) => {
                 const done = s.answers[x.id] !== undefined;
@@ -214,9 +212,6 @@ export function Session() {
             )}
           </div>
         )}
-        <p className="mt-6 hidden text-[12px] leading-relaxed text-navy-200 lg:block">
-          Keys: <b className="text-white">1–4</b> to answer{isFull ? <>, <b className="text-white">← →</b> to move</> : <>, <b className="text-white">Enter</b> to check and continue</>}.
-        </p>
       </aside>
 
       <section className="px-5 py-5 sm:px-10 lg:py-8">
@@ -226,7 +221,7 @@ export function Session() {
               <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true"><path d="M13 8H4M8 3.5 3.5 8 8 12.5" /></svg>
               Leave
             </Link>
-            <span className="truncate text-[14px] font-semibold text-ink-2">{s.start.eventName}, {subtitle}</span>
+            <span className="truncate text-[14px] font-semibold text-ink-2">{s.start.eventName}</span>
           </div>
 
           <div className="mt-4 flex items-center gap-3">

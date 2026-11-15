@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { api, errorText } from '../lib/api';
 import { useData } from '../lib/data';
-import { LEVEL_LABEL, savedLevel, shortDate } from '../lib/format';
+import { savedLevel } from '../lib/format';
 import { btn, Loading, Notice } from '../components/Layout';
 import { beginSession } from './Practice';
 import type { StudyNotes } from '../types';
@@ -47,7 +47,6 @@ export function Study() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const event = data?.events.find((e) => e.id === eventId);
-  const t = event?.topics.find((x) => x.name === topic);
   const level = savedLevel(eventId);
 
   useEffect(() => {
@@ -63,23 +62,19 @@ export function Study() {
 
   return (
     <div className="mx-auto max-w-3xl animate-rise">
-      <Link to={`/practice/${eventId}`} className="text-[14px] font-bold text-ink-2 hover:text-navy-950">{event?.name || 'Back to the event'}</Link>
+      <Link to={`/practice/${eventId}`} className="text-[14px] font-bold text-ink-2 hover:text-navy-950">← {event?.name || 'Back'}</Link>
       <h1 className="mt-3 font-wide text-[clamp(28px,4.5vw,42px)] font-black leading-[1.02] tracking-tight text-navy-950">{topic}</h1>
-      {t?.items ? <p className="mt-2 text-[15px] text-ink-2">{t.items} questions on the real test.</p> : null}
 
       {error && <div className="mt-6"><Notice tone="bad">{error}</Notice></div>}
-      {!notes && !error && <Loading label="Writing the study guide…" />}
+      {!notes && !error && <Loading label="Loading…" />}
       {notes && (
         <article className="cut mt-6 bg-white p-6 sm:p-8">
           <Markdown text={notes.content} />
-          <p className="mt-8 border-t border-line pt-4 text-[13px] text-ink-3">
-            AI-written, {shortDate(notes.updated)}.
-          </p>
         </article>
       )}
 
       <div className="mt-6 flex flex-wrap gap-3">
-        <button className={btn.gold} disabled={busy} onClick={() => void drill()}>{busy ? 'Starting…' : `Drill this topic (${LEVEL_LABEL[level]})`}</button>
+        <button className={btn.gold} disabled={busy} onClick={() => void drill()}>{busy ? 'Starting…' : 'Drill this topic'}</button>
         {data?.me.admin && notes && (
           <button className={btn.quiet} disabled={busy} onClick={async () => {
             setBusy(true); setError('');

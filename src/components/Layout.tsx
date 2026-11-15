@@ -108,7 +108,6 @@ function Header() {
         </Link>
         {status === 'signedIn' && (
           <nav className="ml-4 hidden items-center gap-1 md:flex" aria-label="Main">
-            <NavLink to="/" end className={link}>Home</NavLink>
             <NavLink to="/practice" className={link}>Tests</NavLink>
             <NavLink to="/present" className={link}>Presentations</NavLink>
             <NavLink to="/roleplay" className={link}>Role plays</NavLink>
@@ -129,10 +128,9 @@ function Header() {
       </div>
       {status === 'signedIn' && (
         <nav className="flex gap-1 overflow-x-auto border-t border-line px-3 md:hidden" aria-label="Main">
-          <NavLink to="/" end className={link}>Home</NavLink>
           <NavLink to="/practice" className={link}>Tests</NavLink>
           <NavLink to="/present" className={link}>Presentations</NavLink>
-            <NavLink to="/roleplay" className={link}>Role plays</NavLink>
+          <NavLink to="/roleplay" className={link}>Role plays</NavLink>
           <NavLink to="/progress" className={link}>Progress</NavLink>
           {data?.admin && <NavLink to="/admin" className={link}>Admin</NavLink>}
         </nav>
@@ -149,15 +147,10 @@ function useOptionalAdmin(): { admin: boolean } | null {
 
 function Footer() {
   return (
-    <footer className="ledger mt-20 text-white">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-6 px-5 py-10 pl-[84px]">
+    <footer className="ledger mt-16 text-white">
+      <div className="mx-auto flex max-w-6xl items-center justify-between gap-6 px-5 py-6 pl-[84px]">
         <Logo light />
-        <nav className="flex flex-wrap gap-x-6 gap-y-2 text-[15px] font-semibold text-navy-100" aria-label="Chapter site">
-          <External href={mainSite.competitions()} className="hover:text-white">Competitions</External>
-          <External href={mainSite.eventFinder} className="hover:text-white">Event Finder</External>
-          <External href={mainSite.schedule} className="hover:text-white">Events</External>
-          <External href={mainSite.home} className="hover:text-white">Chapter site</External>
-        </nav>
+        <External href={mainSite.home} className="text-[15px] font-semibold text-navy-100 hover:text-white">Chapter site</External>
       </div>
     </footer>
   );

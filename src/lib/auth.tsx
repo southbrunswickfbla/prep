@@ -24,6 +24,12 @@ type AuthState = {
 const AuthContext = createContext<AuthState | null>(null);
 /** Saved on this device so members stay signed in for 30 days. The backend renews it as they use the site. */
 const STORE = 'fblaprep.signin';
+/** Set when someone presses Sign out, so Google doesn't sign them straight back in. */
+const SIGNED_OUT = 'fblaprep.signedout';
+const flag = (k: string, v?: boolean) => {
+  try { if (v === undefined) return localStorage.getItem(k) === '1'; if (v) localStorage.setItem(k, '1'); else localStorage.removeItem(k); } catch { /* ignore */ }
+  return false;
+};
 type Saved = { session: string; profile: Profile };
 
 function decode(jwt: string): Record<string, unknown> | null {
@@ -71,6 +77,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const session = useRef<string | null>(saved.current?.session || null);
   const profileRef = useRef<Profile | null>(saved.current?.profile || null);
   const ready = useRef(false);
+  const silentTried = useRef(false);
+
+  /** Asks Google to sign a returning member back in without a click. Once per page load, and never after Sign out. */
+  const trySilent = useCallback(() => {
+    if (DEMO || !CLIENT_ID || silentTried.current || flag(SIGNED_OUT)) return;
+    silentTried.current = true;
+    loadGis().then(() => { if (ready.current) window.google?.accounts?.id?.prompt(); }).catch(() => {});
+  }, []);
 
   const clear = useCallback(() => {
     idToken.current = null; session.current = null; profileRef.current = null;
@@ -80,35 +94,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const accept = useCallback((jwt: string) => {
     const claims = decode(jwt);
-    if (!claims) { setError('Google sign-in didn’t work. Try again.'); return; }
+    if (!claims) { setError('Sign-in didn’t work. Try again.'); return; }
     const p = profileFrom(claims);
     const domain = p.email.split('@')[1] || '';
     if (!ALLOWED_DOMAINS.includes(domain)) {
-      setError(`Sign in with your school Google account (@${ALLOWED_DOMAINS[0]}), not ${p.email}.`);
+      setError(`Use your @${ALLOWED_DOMAINS[0]} account.`);
       window.google?.accounts?.id?.disableAutoSelect();
       clear();
       return;
     }
     setError('');
+    flag(SIGNED_OUT, false);
     idToken.current = jwt; session.current = null; profileRef.current = p;
     setProfile(p); setStatus('signedIn');
   }, [clear]);
 
-  useEffect(() => {
-    connectAuth(
-      () => ({ idToken: idToken.current, session: session.current }),
-      () => { clear(); setError('Please sign in again.'); },
-      (s) => {
-        session.current = s;
-        if (profileRef.current) { try { localStorage.setItem(STORE, JSON.stringify({ session: s, profile: profileRef.current })); } catch { /* ignore */ } }
-      },
-    );
-  }, [clear]);
+  // Connected during render, not in an effect: pages ask for data in their own effects, which React runs
+  // before this provider's effects. Connecting late sent the first request with no sign-in on every return visit.
+  connectAuth(
+    () => ({ idToken: idToken.current, session: session.current }),
+    () => { clear(); trySilent(); },
+    (s) => {
+      session.current = s;
+      if (profileRef.current) { try { localStorage.setItem(STORE, JSON.stringify({ session: s, profile: profileRef.current })); } catch { /* ignore */ } }
+    },
+  );
 
   useEffect(() => {
     if (DEMO) { if (!saved.current) setStatus('signedOut'); return; }
     if (!saved.current) setStatus('signedOut');
-    if (!CLIENT_ID) { setError('Google sign-in isn’t set up yet. Officers: add VITE_GOOGLE_CLIENT_ID.'); return; }
+    if (!CLIENT_ID) { setError('Sign-in isn’t set up yet.'); return; }
     loadGis().then(() => {
       if (ready.current) return;
       ready.current = true;
@@ -120,8 +135,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         use_fedcm_for_prompt: true,
         itp_support: true,
       });
-    }).catch(() => setError('Google sign-in couldn’t load. Check your connection, or ask IT whether accounts.google.com is blocked.'));
-  }, [accept]);
+      if (!saved.current) trySilent();
+    }).catch(() => setError('Google sign-in couldn’t load.'));
+  }, [accept, trySilent]);
 
   const renderButton = useCallback((el: HTMLElement | null) => {
     if (!el || DEMO || !CLIENT_ID) return;
@@ -135,6 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(() => {
     window.google?.accounts?.id?.disableAutoSelect();
+    flag(SIGNED_OUT, true);
     clear();
   }, [clear]);
 

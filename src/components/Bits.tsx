@@ -22,14 +22,14 @@ export function AnswerSheet({ rows = 8 }: { rows?: number }) {
 }
 
 /** The three ways to practice. The first tile leads; the others follow it. */
-export type Mode = { to: string; count: string; title: string; line: string; extra?: ReactNode };
+export type Mode = { to: string; count: string; title: string };
 export function ModeTiles({ modes }: { modes: Mode[] }) {
   return (
     <div className="grid gap-4 md:grid-cols-[1.25fr_1fr_1fr]">
       {modes.map((m, i) => (
         <Link
           key={m.to} to={m.to}
-          className={`cut-lg group flex min-h-[150px] flex-col md:min-h-[180px] justify-between p-6 transition-colors ${i === 0 ? 'bg-navy-900 text-white hover:bg-navy-800' : 'bg-white text-navy-950 hover:bg-navy-100/60'}`}
+          className={`cut-lg group flex min-h-[130px] flex-col md:min-h-[150px] justify-between p-6 transition-colors ${i === 0 ? 'bg-navy-900 text-white hover:bg-navy-800' : 'bg-white text-navy-950 hover:bg-navy-100/60'}`}
         >
           <div className={`font-wide text-[46px] font-black leading-none tracking-tight tabular-nums ${i === 0 ? 'text-gold' : 'text-navy-900'}`}>{m.count}</div>
           <div>
@@ -39,8 +39,6 @@ export function ModeTiles({ modes }: { modes: Mode[] }) {
                 <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4"><path d="M3 8h9M8 3.5 12.5 8 8 12.5" /></svg>
               </span>
             </div>
-            <p className={`mt-1.5 text-[15px] ${i === 0 ? 'text-navy-100' : 'text-ink-2'}`}>{m.line}</p>
-            {m.extra}
           </div>
         </Link>
       ))}
@@ -57,7 +55,6 @@ export function RowSections({ sections }: { sections: { title: string; rows: Row
         <section key={s.title}>
           <div className="flex items-baseline justify-between border-b-[3px] border-navy-900 pb-2">
             <h2 className="font-wide text-[19px] font-black text-navy-950">{s.title}</h2>
-            <span className="font-wide text-[15px] font-black tabular-nums text-ink-3">{s.rows.length}</span>
           </div>
           <ul className="grid md:grid-cols-2 md:gap-x-10">
             {s.rows.map((r) => (
@@ -80,7 +77,7 @@ export function RowSections({ sections }: { sections: { title: string; rows: Row
 
 /** A small score readout used on the right of a row. */
 export function ScorePip({ pct, label }: { pct: number | null; label?: string }) {
-  if (pct === null) return <span className="text-[13px] font-bold text-ink-3">{label || 'New'}</span>;
+  if (pct === null) return label ? <span className="text-[13px] font-bold text-ink-3">{label}</span> : null;
   const tone = pct >= 80 ? 'bg-good text-white' : pct >= 60 ? 'bg-gold text-navy-950' : 'bg-navy-100 text-navy-900';
   return <span className={`cut-sm inline-block min-w-[52px] px-2 py-1 text-center font-wide text-[14px] font-black tabular-nums ${tone}`}>{pct}%</span>;
 }

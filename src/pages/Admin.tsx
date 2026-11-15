@@ -32,10 +32,10 @@ function EventEditor({ ev, target, onChanged }: { ev: EventSummary; target: numb
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full flex-wrap items-center justify-between gap-3 px-5 py-4 text-left">
         <span>
           <span className="block font-semiwide text-[17px] font-extrabold text-navy-950">{ev.name}</span>
-          <span className="text-[13px] text-ink-2">{ev.category || 'No category'}, {ready ? `${plural(ev.topics.length, 'topic')}, ${plural(ev.bank, 'question')}` : 'no topics yet'}</span>
+          <span className="text-[13px] text-ink-2">{ready ? `${ev.topics.length} topics · ${ev.bank} questions` : 'No topics'}</span>
         </span>
         <span className={`cut-sm px-3 py-1 text-[13px] font-black ${!ready ? 'bg-bad-100 text-bad' : ev.bank >= ev.topics.length * target ? 'bg-good-100 text-good' : 'bg-gold-100 text-navy-950'}`}>
-          {!ready ? 'Needs topics' : ev.bank >= ev.topics.length * target ? 'Bank full' : 'Filling'}
+          {!ready ? 'Empty' : ev.bank >= ev.topics.length * target ? 'Full' : 'Filling'}
         </span>
       </button>
 
@@ -44,49 +44,47 @@ function EventEditor({ ev, target, onChanged }: { ev: EventSummary; target: numb
           {ev.note && <div className="mb-4"><Notice tone={/^(Check|Couldn)/.test(ev.note) ? 'bad' : 'info'}>{ev.note}</Notice></div>}
           {ev.guide && (
             <div className="mb-5 flex flex-wrap items-center gap-3">
-              <External href={ev.guide} className={btn.link}>Official 2026–27 guidelines</External>
+              <External href={ev.guide} className={btn.link}>Guidelines</External>
               <button className={btn.quiet} disabled={!!busy} onClick={() => {
-                if (ev.topics.length && !window.confirm(`Replace ${ev.name}’s topics with the ones in the official guidelines?`)) return;
+                if (ev.topics.length && !window.confirm(`Replace ${ev.name}’s topics?`)) return;
                 void run('reload', async () => {
                   const r = await api.admin.reloadTopics(ev.id);
                   setTopics(r.topics);
                   await onChanged();
-                  return `Loaded ${plural(r.topics.length, 'topic')} from the guidelines.`;
+                  return `Loaded ${plural(r.topics.length, 'topic')}.`;
                 });
-              }}>{busy === 'reload' ? 'Reading the guidelines…' : ev.topics.length ? 'Reload from the guidelines' : 'Load from the guidelines'}</button>
+              }}>{busy === 'reload' ? 'Reading…' : ev.topics.length ? 'Reload topics' : 'Load topics'}</button>
             </div>
           )}
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="grid gap-1 text-[13px] font-bold text-ink-2">Event name<input className={input} value={name} onChange={(e) => setName(e.target.value)} /></label>
-            <label className="grid gap-1 text-[13px] font-bold text-ink-2">Career cluster<input className={input} value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Finance, Digital Technology…" /></label>
+            <label className="grid gap-1 text-[13px] font-bold text-ink-2">Name<input className={input} value={name} onChange={(e) => setName(e.target.value)} /></label>
+            <label className="grid gap-1 text-[13px] font-bold text-ink-2">Category<input className={input} value={category} onChange={(e) => setCategory(e.target.value)} /></label>
           </div>
 
-          <h3 className="mt-6 font-semiwide text-[16px] font-extrabold text-navy-950">Topics (knowledge areas)</h3>
-          <p className="text-[14px] text-ink-2">Weights should total 100.</p>
+          <h3 className="mt-6 font-semiwide text-[16px] font-extrabold text-navy-950">Topics</h3>
           <div className="mt-3 grid gap-2">
             {topics.map((t, i) => (
               <div key={i} className="grid gap-2 sm:grid-cols-[1.2fr_90px_1.6fr_auto]">
                 <input className={input} value={t.name} placeholder="Topic" aria-label="Topic name" onChange={(e) => setTopics(topics.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
                 <input className={input} type="number" min={0} max={100} value={t.weight} aria-label="Weight percent" onChange={(e) => setTopics(topics.map((x, j) => (j === i ? { ...x, weight: Number(e.target.value) } : x)))} />
-                <input className={input} value={t.objectives || ''} placeholder="Objectives (optional, helps the AI)" aria-label="Objectives" onChange={(e) => setTopics(topics.map((x, j) => (j === i ? { ...x, objectives: e.target.value } : x)))} />
+                <input className={input} value={t.objectives || ''} placeholder="Objectives" aria-label="Objectives" onChange={(e) => setTopics(topics.map((x, j) => (j === i ? { ...x, objectives: e.target.value } : x)))} />
                 <button className="text-[14px] font-bold text-bad" onClick={() => setTopics(topics.filter((_, j) => j !== i))}>Remove</button>
               </div>
             ))}
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <button className={btn.quiet} onClick={() => setTopics([...topics, { name: '', weight: 0, objectives: '' }])}>Add topic</button>
-            <span className={`text-[14px] font-bold ${totalWeight === 100 ? 'text-good' : 'text-bad'}`}>Weights total {totalWeight}%</span>
+            <span className={`text-[14px] font-bold ${totalWeight === 100 ? 'text-good' : 'text-bad'}`}>{totalWeight}%</span>
           </div>
 
           <details className="cut-sm mt-5 bg-paper p-4">
-            <summary className="cursor-pointer font-bold text-navy-950">Fill in topics with AI</summary>
-            <p className="mt-2 text-[14px] text-ink-2">Paste the test composition and study guide section from this year’s guidelines (linked on the chapter site’s Competitions page) and the AI will pull out the topics, weights, and objectives. Leave it empty to have the AI suggest topics on its own, then check them against the guidelines.</p>
-            <textarea className={`${input} mt-3 min-h-28`} value={guide} onChange={(e) => setGuide(e.target.value)} placeholder="Paste from the event guidelines" />
+            <summary className="cursor-pointer font-bold text-navy-950">Fill with AI</summary>
+            <textarea className={`${input} mt-3 min-h-28`} value={guide} onChange={(e) => setGuide(e.target.value)} placeholder="Paste guidelines text (optional)" />
             <button className={`${btn.navy} mt-3`} disabled={!!busy} onClick={() => run('suggest', async () => {
               const r = await api.admin.suggestTopics(name, guide);
               setTopics(r.topics);
-              return `Filled in ${plural(r.topics.length, 'topic')}. Check them, then save.`;
-            })}>{busy === 'suggest' ? 'Reading…' : guide.trim() ? 'Pull topics from this text' : 'Suggest topics'}</button>
+              return `${plural(r.topics.length, 'topic')}. Check, then save.`;
+            })}>{busy === 'suggest' ? 'Reading…' : 'Fill'}</button>
           </details>
 
           <div className="mt-5 flex flex-wrap gap-3">
@@ -95,17 +93,16 @@ function EventEditor({ ev, target, onChanged }: { ev: EventSummary; target: numb
               await api.admin.saveEvent({ id: ev.id, name: name.trim(), category: category.trim(), topics: clean, active: true });
               await onChanged();
               return 'Saved.';
-            })}>{busy === 'save' ? 'Saving…' : 'Save event'}</button>
+            })}>{busy === 'save' ? 'Saving…' : 'Save'}</button>
             <button className="text-[14px] font-bold text-bad" disabled={!!busy} onClick={() => {
-              if (!window.confirm(`Delete ${ev.name}? Its questions stay in the sheet but members won’t see the event.`)) return;
+              if (!window.confirm(`Delete ${ev.name}?`)) return;
               void run('delete', async () => { await api.admin.deleteEvent(ev.id); await onChanged(); });
-            }}>Delete event</button>
+            }}>Delete</button>
           </div>
 
           {ready && (
             <>
-              <h3 className="mt-8 font-semiwide text-[16px] font-extrabold text-navy-950">Question bank</h3>
-              <p className="text-[14px] text-ink-2">The backend tops up every topic to {target} questions on its own, a few at a time. Write more now if members are waiting.</p>
+              <h3 className="mt-8 font-semiwide text-[16px] font-extrabold text-navy-950">Questions</h3>
               <div className="mt-3 divide-y divide-line">
                 {ev.topics.map((t) => {
                   const n = ev.bankByTopic[t.name] || 0;
@@ -117,8 +114,8 @@ function EventEditor({ ev, target, onChanged }: { ev: EventSummary; target: numb
                         <button className={btn.quiet} disabled={!!busy} onClick={() => run('gen' + t.name, async () => {
                           const r = await api.admin.generate(ev.id, t.name, 10);
                           await onChanged();
-                          return `Wrote ${plural(r.added, 'question')} for ${t.name}.`;
-                        })}>{busy === 'gen' + t.name ? 'Writing…' : 'Write 10 more'}</button>
+                          return `+${r.added} ${t.name}`;
+                        })}>{busy === 'gen' + t.name ? 'Writing…' : '+10'}</button>
                       </span>
                     </div>
                   );
@@ -143,15 +140,15 @@ function UsagePanel({ days, models = [], providers = [] }: { days: UsageDay[]; m
   return (
     <section className="cut mb-6 bg-white p-6">
       <div className="flex flex-wrap items-baseline justify-between gap-3">
-        <h2 className="font-semiwide text-xl font-extrabold text-navy-950">AI use today</h2>
-        <span className="text-[14px] font-bold text-ink-2">{fmt(total(today))} tokens, {calls(today)} calls{speech(today) ? `, ${Math.round(speech(today) / 60)} min of speech` : ''}</span>
+        <h2 className="font-semiwide text-xl font-extrabold text-navy-950">AI today</h2>
+        <span className="text-[14px] font-bold text-ink-2">{fmt(total(today))} tokens · {calls(today)} calls{speech(today) ? ` · ${Math.round(speech(today) / 60)} min audio` : ''}</span>
       </div>
-      {today.labels.length === 0 ? <p className="mt-3 text-ink-2">Nothing yet today.</p> : (
+      {today.labels.length === 0 ? <p className="mt-3 text-ink-2">None yet.</p> : (
         <ul className="mt-3 divide-y divide-line">
           {today.labels.map((l) => (
             <li key={l.label} className="flex justify-between gap-4 py-2 text-[14px]">
               <span className="font-semibold text-navy-950">{l.label}</span>
-              <span className="text-ink-2">{l.seconds ? `${Math.round(l.seconds / 60)} min` : `${fmt(l.tokens)} tokens`}, {l.calls} {l.calls === 1 ? 'call' : 'calls'}</span>
+              <span className="text-ink-2">{l.seconds ? `${Math.round(l.seconds / 60)} min` : fmt(l.tokens)} · {l.calls}</span>
             </li>
           ))}
         </ul>
@@ -160,24 +157,20 @@ function UsagePanel({ days, models = [], providers = [] }: { days: UsageDay[]; m
         <div className="mt-5 flex flex-wrap gap-2">
           {providers.map((p) => (
             <span key={p.name} className={`cut-sm px-3 py-1.5 text-[13px] font-bold ${p.spent ? 'bg-bad-100 text-bad' : p.main ? 'bg-navy-900 text-white' : 'bg-navy-100 text-navy-900'}`}>
-              {p.name} {p.main ? '(main)' : '(backup)'}{p.spent ? ', used up today' : ''}
+              {p.name}{p.spent ? ': used up' : ''}
             </span>
           ))}
         </div>
       )}
-      {providers.some((p) => !p.studentText) && (
-        <p className="mt-2 text-[13px] text-ink-2">Transcripts never go to Gemini.</p>
-      )}
       {models.length > 0 && (
         <div className="mt-5">
-          <h3 className="text-[13px] font-bold text-ink-2">Groq models</h3>
-          <ul className="mt-2 grid gap-2 sm:grid-cols-2">
+          <ul className="grid gap-2 sm:grid-cols-2">
             {models.map((m) => {
               const use = today.models?.find((x) => x.model === m.model);
               return (
                 <li key={m.model} className={`cut-sm flex items-center justify-between gap-3 px-3 py-2 text-[14px] ${m.spent ? 'bg-bad-100' : 'bg-paper'}`}>
-                  <span className="min-w-0 truncate"><b className="text-navy-950">{m.model}</b>{m.strong ? <span className="ml-2 text-[12px] font-bold text-blue">scoring</span> : null}</span>
-                  <span className={`shrink-0 text-[13px] font-bold ${m.spent ? 'text-bad' : 'text-ink-2'}`}>{m.spent ? 'Used up today' : use ? `${fmt(use.tokens)} tokens` : 'Unused'}</span>
+                  <span className="min-w-0 truncate"><b className="text-navy-950">{m.model}</b></span>
+                  <span className={`shrink-0 text-[13px] font-bold ${m.spent ? 'text-bad' : 'text-ink-2'}`}>{m.spent ? 'Used up' : use ? fmt(use.tokens) : '–'}</span>
                 </li>
               );
             })}
@@ -200,8 +193,6 @@ export function Admin() {
   const { data, refresh } = useData();
   const [ov, setOv] = useState<AdminOverview | null>(null);
   const [error, setError] = useState('');
-  const [names, setNames] = useState('');
-  const [busy, setBusy] = useState('');
   const [fbla, setFbla] = useState<{ running: boolean; loaded: number; remaining: number | null; failed: { name: string; error: string }[]; error: string; waiting?: string } | null>(null);
 
   async function loadAll() {
@@ -217,7 +208,7 @@ export function Admin() {
         failed = failed.concat(r.failed);
         skip.push(...r.failed.map((f) => f.id));
         if (r.daily) {
-          setFbla({ running: false, loaded, remaining: r.remaining, failed, error: (r.message || 'Today’s free AI limit is used up.') + ' The rest will load on their own tomorrow.' });
+          setFbla({ running: false, loaded, remaining: r.remaining, failed, error: 'AI limit used up. The rest load tomorrow.' });
           await load();
           break;
         }
@@ -229,7 +220,7 @@ export function Admin() {
             break;
           }
           for (let s = 45; s > 0; s--) {
-            setFbla({ running: true, loaded, remaining: r.remaining, failed, error: '', waiting: `Google’s AI is busy. Trying again in ${s} seconds…` });
+            setFbla({ running: true, loaded, remaining: r.remaining, failed, error: '', waiting: `AI busy. Retrying in ${s}s…` });
             await new Promise((res) => setTimeout(res, 1000));
           }
           continue;
@@ -258,24 +249,24 @@ export function Admin() {
     const skip: string[] = [];
     let loaded = 0, busyRounds = 0;
     const failed: string[] = [];
-    setJLoad({ running: true, text: 'Reading the rating sheets…', tone: 'gold' });
+    setJLoad({ running: true, text: 'Loading…', tone: 'gold' });
     try {
       for (let round = 0; round < 60; round++) {
         const r = await api.admin.loadJudging(skip);
         loaded += r.loaded.length;
         r.failed.forEach((f) => { skip.push(f.id); failed.push(`${f.name}: ${f.error}`); });
         setJudging({ ready: r.ready, total: r.total });
-        if (r.daily) { setJLoad({ running: false, text: (r.message || 'Today’s AI limit is used up.') + ' The rest will load on their own.', tone: 'bad' }); return; }
+        if (r.daily) { setJLoad({ running: false, text: 'AI limit used up. The rest load tomorrow.', tone: 'bad' }); return; }
         if (r.busy) {
           if (++busyRounds > 10) { setJLoad({ running: false, text: 'AI busy. The rest will load in the background.', tone: 'bad' }); return; }
-          for (let sec = 45; sec > 0; sec--) { setJLoad({ running: true, text: `The AI is busy. Trying again in ${sec} seconds…`, tone: 'gold' }); await new Promise((res) => setTimeout(res, 1000)); }
+          for (let sec = 45; sec > 0; sec--) { setJLoad({ running: true, text: `AI busy. Retrying in ${sec}s…`, tone: 'gold' }); await new Promise((res) => setTimeout(res, 1000)); }
           continue;
         }
         busyRounds = 0;
-        setJLoad({ running: true, text: `Read ${plural(loaded, 'rating sheet')} so far, ${r.remaining} to go. Keep this page open.`, tone: 'gold' });
+        setJLoad({ running: true, text: `${loaded} loaded, ${r.remaining} left. Keep this open.`, tone: 'gold' });
         if (r.remaining === 0 || (!r.loaded.length && !r.failed.length)) break;
       }
-      setJLoad({ running: false, text: `Done. Read ${plural(loaded, 'rating sheet')}.${failed.length ? ' Problems: ' + failed.join(' ') : ''}`, tone: failed.length ? 'bad' : 'gold' });
+      setJLoad({ running: false, text: `Done. ${loaded} loaded.${failed.length ? ' ' + failed.join(' ') : ''}`, tone: failed.length ? 'bad' : 'gold' });
     } catch (e) { setJLoad({ running: false, text: errorText(e), tone: 'bad' }); }
   }
   const load = useCallback(async () => {
@@ -287,79 +278,56 @@ export function Admin() {
 
   if (data && !data.me.admin) return <Notice tone="bad">Officers only.</Notice>;
   if (error && !ov) return <Notice tone="bad">{error}</Notice>;
-  if (!ov) return <Loading label="Loading admin tools…" />;
+  if (!ov) return <Loading label="Loading…" />;
+  const topicsWant = ov.events.filter((e) => e.guide).length || 45;
+  const topicsHave = ov.events.filter((e) => e.guide && e.topics.length).length;
 
   return (
     <div className="animate-rise">
       <PageHead title="Admin" />
       {!ov.aiReady && <div className="mb-6"><Notice tone="bad">AI not connected. Add GROQ_API_KEY in Script properties.</Notice></div>}
-      {ov.aiReady && <p className="mb-6 text-[14px] text-ink-2">AI model: <b>{ov.model}</b>. Bank target: {ov.target} questions per topic.</p>}
+      {error && <div className="mb-6"><Notice tone="bad">{error}</Notice></div>}
 
       {ov.usage && <UsagePanel days={ov.usage} models={ov.models} providers={ov.providers} />}
 
-      <section className="cut bg-navy-900 p-6 text-white">
-        <h2 className="font-semiwide text-xl font-extrabold text-gold">FBLA 2026–27 tests</h2>
-        <p className="mt-3 text-[14px] font-bold text-gold-300">
-          {ov.events.filter((e) => e.guide && e.topics.length).length} of {ov.events.filter((e) => e.guide).length || 45} tests have their topics.
-        </p>
-        {ov.bank && ov.bank.want > 0 && (
-          <div className="mt-4 max-w-xl">
-            <div className="flex justify-between text-[14px] font-bold text-navy-100">
-              <span>Question banks: {ov.bank.have.toLocaleString()} of {ov.bank.want.toLocaleString()}</span>
-              <span>{ov.bank.eventsFull} of {ov.bank.events} tests full</span>
+      <section className="cut grid gap-6 bg-navy-900 p-6 text-white sm:grid-cols-2">
+        <div>
+          <h2 className="font-semiwide text-xl font-extrabold text-gold">Tests</h2>
+          <p className="mt-2 text-[14px] font-bold text-navy-100">Topics {topicsHave}/{topicsWant}</p>
+          {ov.bank && ov.bank.want > 0 && (
+            <div className="mt-2">
+              <p className="text-[14px] font-bold text-navy-100">Questions {ov.bank.have.toLocaleString()}/{ov.bank.want.toLocaleString()}</p>
+              <div className="mt-2 h-2 bg-white/15"><div className="h-full bg-gold" style={{ width: `${Math.round((ov.bank.have / ov.bank.want) * 100)}%` }} /></div>
             </div>
-            <div className="mt-2 h-2 bg-white/15"><div className="h-full bg-gold" style={{ width: `${Math.round((ov.bank.have / ov.bank.want) * 100)}%` }} /></div>
-            <p className="mt-2 text-[13px] text-navy-200">
-              {ov.bank.have >= ov.bank.want ? 'All full.' : `Today: ${Math.round((ov.bank.usedToday / ov.bank.budget) * 100)}% of the daily budget.`}
-            </p>
-          </div>
-        )}
-        <button className={`${btn.gold} mt-4`} disabled={!!fbla?.running} onClick={() => void loadAll()}>
-          {fbla?.running ? 'Reading the guidelines…' : 'Load all tests from the guidelines'}
-        </button>
-        {fbla && (
-          <div className="mt-4 grid gap-2">
-            <Notice tone={fbla.error ? 'bad' : 'gold'}>
-              {fbla.error || fbla.waiting || (fbla.running
-                ? `Read ${plural(fbla.loaded, 'event')} so far${fbla.remaining !== null ? `, ${fbla.remaining} to go` : ''}. Keep this page open.`
-                : `Done. Read ${plural(fbla.loaded, 'event')}.${fbla.remaining ? ` ${fbla.remaining} left; they’ll load in the background.` : ''}`)}
-            </Notice>
-            {fbla.failed.length > 0 && (
-              <Notice tone="bad">
-                {fbla.failed.map((f) => `${f.name}: ${f.error}`).join(' ')}
+          )}
+          {(topicsHave < topicsWant || fbla) && (
+            <button className={`${btn.gold} mt-4`} disabled={!!fbla?.running} onClick={() => void loadAll()}>{fbla?.running ? 'Loading…' : 'Load tests'}</button>
+          )}
+          {fbla && (
+            <div className="mt-4 grid gap-2">
+              <Notice tone={fbla.error ? 'bad' : 'gold'}>
+                {fbla.error || fbla.waiting || (fbla.running
+                  ? `${fbla.loaded} loaded${fbla.remaining !== null ? `, ${fbla.remaining} left` : ''}. Keep this open.`
+                  : `Done. ${fbla.loaded} loaded.${fbla.remaining ? ` ${fbla.remaining} left.` : ''}`)}
               </Notice>
-            )}
-          </div>
-        )}
-      </section>
-
-      <section className="cut mt-6 bg-navy-900 p-6 text-white">
-        <h2 className="font-semiwide text-xl font-extrabold text-gold">Presentations and role plays</h2>
-        {judging && <p className="mt-3 text-[14px] font-bold text-gold-300">{judging.ready} of {judging.total} rating sheets loaded.</p>}
-        <button className={`${btn.gold} mt-4`} disabled={!!jLoad?.running} onClick={() => void loadAllJudging()}>
-          {jLoad?.running ? 'Reading the rating sheets…' : 'Load all rating sheets'}
-        </button>
-        {jLoad && <div className="mt-4"><Notice tone={jLoad.tone}>{jLoad.text}</Notice></div>}
-      </section>
-
-      <section className="cut mt-6 bg-white p-6">
-        <h2 className="font-semiwide text-xl font-extrabold text-navy-950">Add other events</h2>
-        <p className="mt-1 text-[14px] text-ink-2">One per line.</p>
-        <textarea className={`${input} mt-3 min-h-28`} value={names} onChange={(e) => setNames(e.target.value)} placeholder={'Event name'} />
-        <button className={`${btn.navy} mt-3`} disabled={!!busy || !names.trim()} onClick={async () => {
-          setBusy('add');
-          try { const r = await api.admin.addEvents(names.split('\n').map((s) => s.trim()).filter(Boolean)); setNames(''); await changed(); setError(r.added ? '' : 'Those events already exist.'); }
-          catch (e) { setError(errorText(e)); }
-          finally { setBusy(''); }
-        }}>{busy === 'add' ? 'Adding…' : 'Add events'}</button>
-        {error && <div className="mt-3"><Notice tone="bad">{error}</Notice></div>}
+              {fbla.failed.length > 0 && <Notice tone="bad">{fbla.failed.map((f) => `${f.name}: ${f.error}`).join(' ')}</Notice>}
+            </div>
+          )}
+        </div>
+        <div>
+          <h2 className="font-semiwide text-xl font-extrabold text-gold">Rating sheets</h2>
+          {judging && <p className="mt-2 text-[14px] font-bold text-navy-100">{judging.ready}/{judging.total}</p>}
+          {(!judging || judging.ready < judging.total || jLoad) && (
+            <button className={`${btn.gold} mt-4`} disabled={!!jLoad?.running} onClick={() => void loadAllJudging()}>{jLoad?.running ? 'Loading…' : 'Load rating sheets'}</button>
+          )}
+          {jLoad && <div className="mt-4"><Notice tone={jLoad.tone}>{jLoad.text}</Notice></div>}
+        </div>
       </section>
 
       <section className="mt-10">
-        <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Chapter readiness</h2>
-        <p className="mt-1 text-[14px] text-ink-2">No names.</p>
-        {!ready ? <Loading label="Adding up practice…" /> : ready.filter((r) => r.members > 0).length === 0 ? (
-          <p className="mt-4 text-ink-2">Nobody has practiced yet.</p>
+        <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Chapter</h2>
+        {!ready ? <Loading label="Loading…" /> : ready.filter((r) => r.members > 0).length === 0 ? (
+          <p className="mt-4 text-ink-2">None yet.</p>
         ) : (
           <div className="mt-4 overflow-x-auto">
             <table className="w-full min-w-[760px] border-collapse bg-white text-left text-[14px]">
@@ -367,8 +335,8 @@ export function Admin() {
                 <th className="px-4 py-3 font-bold">Event</th>
                 <th className="px-4 py-3 text-right font-bold">Members</th>
                 <th className="px-4 py-3 text-right font-bold">Answered</th>
-                <th className="px-4 py-3 text-right font-bold">Accuracy</th>
-                {(['RCE', 'SLC', 'NLC'] as const).map((l) => <th key={l} className="px-4 py-3 text-right font-bold">{l} tests</th>)}
+                <th className="px-4 py-3 text-right font-bold">Right</th>
+                {(['RCE', 'SLC', 'NLC'] as const).map((l) => <th key={l} className="px-4 py-3 text-right font-bold">{l} avg / best</th>)}
               </tr></thead>
               <tbody>
                 {ready.filter((r) => r.members > 0).map((r) => (
@@ -379,7 +347,7 @@ export function Admin() {
                     <td className="px-4 py-3 text-right font-bold">{r.accuracy === null ? '–' : `${r.accuracy}%`}</td>
                     {(['rce', 'slc', 'nlc'] as const).map((l) => {
                       const b = r.byLevel[l];
-                      return <td key={l} className="px-4 py-3 text-right text-ink-2">{b.tests ? `${b.avg}% avg, ${b.best}% best (${b.tests})` : '–'}</td>;
+                      return <td key={l} className="px-4 py-3 text-right text-ink-2">{b.tests ? `${b.avg} / ${b.best}%` : '–'}</td>;
                     })}
                   </tr>
                 ))}
@@ -397,19 +365,18 @@ export function Admin() {
       </section>
 
       <section className="mt-12">
-        <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Reported questions ({ov.flagged.length})</h2>
-        <p className="mt-1 text-[14px] text-ink-2">Hidden after two reports.</p>
-        {ov.flagged.length === 0 && <p className="mt-4 text-ink-2">Nothing reported.</p>}
+        <h2 className="font-semiwide text-2xl font-extrabold text-navy-950">Reported ({ov.flagged.length})</h2>
+        {ov.flagged.length === 0 && <p className="mt-4 text-ink-2">None.</p>}
         <div className="mt-4 grid gap-4">
           {ov.flagged.map((q) => (
             <div key={q.id} className="cut bg-white p-6">
-              <div className="text-[13px] font-bold text-blue">{q.eventName}, {q.topic}. {plural(q.flags, 'report')}{q.status === 'hidden' ? ', hidden' : ''}</div>
+              <div className="text-[13px] font-bold text-blue">{q.eventName} · {q.topic} · {q.flags}{q.status === 'hidden' ? ' · hidden' : ''}</div>
               <p className="mt-2 font-semiwide text-[17px] font-bold text-navy-950">{q.stem}</p>
               <ul className="mt-2 grid gap-1 text-[15px]">
-                {q.choices.map((c, i) => <li key={i} className={i === q.answer ? 'font-bold text-good' : ''}>{LETTERS[i]}. {c}{i === q.answer ? ' (marked correct)' : ''}</li>)}
+                {q.choices.map((c, i) => <li key={i} className={i === q.answer ? 'font-bold text-good' : ''}>{LETTERS[i]}. {c}{i === q.answer ? ' ✓' : ''}</li>)}
               </ul>
               <p className="mt-2 text-[14px] text-ink-2">{q.explanation}</p>
-              {q.reasons.length > 0 && <p className="mt-2 text-[14px] font-semibold text-bad">Reports: {q.reasons.join('; ')}</p>}
+              {q.reasons.length > 0 && <p className="mt-2 text-[14px] font-semibold text-bad">{q.reasons.join('; ')}</p>}
               <div className="mt-4 flex gap-3">
                 <button className={btn.quiet} onClick={async () => { await api.admin.setQuestionStatus(q.id, 'active'); await changed(); }}>Restore</button>
                 <button className="text-[14px] font-bold text-bad" onClick={async () => { await api.admin.setQuestionStatus(q.id, 'deleted'); await changed(); }}>Delete</button>
