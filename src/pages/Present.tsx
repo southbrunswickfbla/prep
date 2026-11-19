@@ -3,8 +3,8 @@ import { Link, useNavigate, useParams } from 'react-router';
 import { api, errorText } from '../lib/api';
 import { clock, plural, shortDate } from '../lib/format';
 import { blobToBase64, recordingSupported, speak, stopSpeaking, useRecorder, type Recording } from '../lib/recorder';
-import { Bar, btn, External, Loading, Notice, PageHead, useFocusMode } from '../components/Layout';
-import { RowSections, ScorePip } from '../components/Bits';
+import { BackLink, Bar, btn, External, Loading, Notice, PageHead, useFocusMode } from '../components/Layout';
+import { RowSections, ScoreHero, ScorePip } from '../components/Bits';
 import type { JudgeEvent, JudgeEventDetail, PresentResult, Scenario, Transcript } from '../types';
 
 const ORDER = ['Role plays', 'Presentation events', 'Speaking and interview events', '9th & 10th grade presentations', 'Chapter events'];
@@ -328,8 +328,8 @@ export function PresentEvent() {
     const warn = left <= 60;
     return (
       <div className="mx-auto max-w-5xl animate-rise px-5 py-5">
-        <Link to={home} className="mb-3 inline-flex items-center gap-1.5 text-[14px] font-bold text-ink-2 hover:text-navy-950">← Leave</Link>
-        <section className="ledger cut-lg px-6 py-6 pl-[76px] text-white sm:px-10 sm:pl-[96px]">
+        <BackLink to={home} label="Leave" className="mb-3" />
+        <section className="ledger cut-corner px-6 py-6 text-white [--cut:30px] sm:px-9 sm:py-7">
           <div className="flex flex-wrap items-center justify-between gap-6">
             <div>
               <p className="font-semiwide text-[15px] font-extrabold text-gold">{ev.name}</p>
@@ -420,7 +420,7 @@ export function PresentEvent() {
   if (step === 'review' && transcript) {
     return (
       <div className="mx-auto max-w-3xl animate-rise px-5 py-8">
-        <PageHead title="Transcript" />
+        <h1 className="display mb-6 text-[clamp(34px,4.4vw,48px)] text-navy-900">Transcript</h1>
         <textarea className={`${input} min-h-64 bg-white text-[16px]`} value={transcript.text} onChange={(e) => setTranscript({ ...transcript, text: e.target.value })} aria-label="Transcript" />
         <div className="mt-5 flex flex-wrap gap-3">
           <button className={btn.gold} onClick={() => void toQuestions()}>Continue</button>
@@ -436,10 +436,10 @@ export function PresentEvent() {
       <div className="mx-auto max-w-3xl animate-rise px-5 py-8">
         <p className="font-semiwide text-[15px] font-extrabold text-ink-2">{ev.name}</p>
         <div className="mt-3 flex items-center gap-3">
-          <div className="h-1.5 flex-1 bg-navy-100"><div className="h-full bg-gold" style={{ width: `${((qi + 1) / questions.length) * 100}%` }} /></div>
+          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-navy-100"><div className="h-full rounded-full bg-gold" style={{ width: `${((qi + 1) / questions.length) * 100}%` }} /></div>
           <span className="text-[14px] font-bold text-ink-2">{qi + 1}/{questions.length}</span>
         </div>
-        <article className="cut mt-5 bg-navy-900 p-7 text-white">
+        <article className="ledger cut-corner mt-5 p-7 text-white [--cut:28px]">
           <h1 className="font-semiwide text-[clamp(20px,2.8vw,26px)] font-bold leading-snug">{q}</h1>
           <button className="mt-4 text-[14px] font-bold text-navy-100 hover:text-white" onClick={() => speak(q)}>Replay</button>
         </article>
@@ -503,7 +503,7 @@ export function PresentEvent() {
 
             {usesPrompt(ev) && !roleplay && (
               <div className="mt-5">
-                {prompt ? <p className="whitespace-pre-wrap border-l-4 border-gold bg-paper p-4 text-[15px]">{prompt}</p> : null}
+                {prompt ? <p className="whitespace-pre-wrap rounded-[10px] border border-gold-300 bg-gold-100 p-4 text-[15px]">{prompt}</p> : null}
                 <button className={`${btn.quiet} mt-2`} disabled={busy === 'prompt'} onClick={() => void getPrompt()}>
                   {busy === 'prompt' ? 'Loading…' : prompt ? 'New one' : isInterview(ev) ? 'Get a job posting' : 'Get a prompt'}
                 </button>
@@ -528,8 +528,8 @@ export function PresentEvent() {
               <div className="grid gap-2 sm:grid-cols-2">
                 {([['voice', 'Out loud'], ['typed', 'Type it']] as const).map(([m, label]) => (
                   <button key={m} role="radio" aria-checked={mode === m} disabled={m === 'voice' && !recordingSupported()} onClick={() => setMode(m)}
-                    className={`cut-sm px-4 py-3 text-left ${mode === m ? 'bg-navy-900 text-white' : 'bg-paper text-ink hover:bg-navy-100'} disabled:opacity-50`}>
-                    <span className={`block font-bold ${mode === m ? 'text-gold' : 'text-navy-950'}`}>{label}</span>
+                    className={`rounded-[10px] border px-4 py-3 text-left transition-colors ${mode === m ? 'border-blue bg-blue-50 shadow-[inset_0_0_0_1px_var(--color-blue)]' : 'border-line bg-white hover:border-ink'} disabled:opacity-50`}>
+                    <span className={`block font-semibold ${mode === m ? 'text-blue' : 'text-ink'}`}>{label}</span>
                   </button>
                 ))}
               </div>
@@ -612,13 +612,7 @@ export function PresentResultPage() {
 
   return (
     <div className="animate-rise">
-      <section className="ledger cut-lg grid gap-6 px-6 py-8 pl-[76px] text-white sm:px-10 sm:pl-[96px] md:grid-cols-[auto_1fr] md:items-end">
-        <div className="font-wide text-[clamp(72px,11vw,136px)] font-black leading-[0.8] tracking-tight text-gold">{res.pct}%</div>
-        <div>
-          <h1 className="font-wide text-[clamp(22px,3vw,32px)] font-black leading-tight">{res.eventName}</h1>
-          <p className="mt-2 text-[17px] text-navy-100">{res.score}/{res.max} points</p>
-        </div>
-      </section>
+      <ScoreHero pct={res.pct} title={res.eventName} line={`${res.score}/${res.max} points`} />
 
       <div className="mt-6 flex flex-wrap items-center gap-x-8 gap-y-3">
         {stats.map(([label, value, warn]) => (

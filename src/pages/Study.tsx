@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { useNavigate, useParams } from 'react-router';
 import { api, errorText } from '../lib/api';
 import { useData } from '../lib/data';
 import { savedLevel } from '../lib/format';
-import { btn, Loading, Notice } from '../components/Layout';
+import { BackLink, btn, Loading, Notice } from '../components/Layout';
 import { beginSession } from './Practice';
 import type { StudyNotes } from '../types';
 
@@ -62,8 +62,8 @@ export function Study() {
 
   return (
     <div className="mx-auto max-w-3xl animate-rise">
-      <Link to={`/practice/${eventId}`} className="text-[14px] font-bold text-ink-2 hover:text-navy-950">← {event?.name || 'Back'}</Link>
-      <h1 className="mt-3 font-wide text-[clamp(28px,4.5vw,42px)] font-black leading-[1.02] tracking-tight text-navy-950">{topic}</h1>
+      <BackLink to={`/practice/${eventId}`} label={event?.name || 'Back'} />
+      <h1 className="display mt-3 text-[clamp(32px,4.5vw,48px)] text-navy-900">{topic}</h1>
 
       {error && <div className="mt-6"><Notice tone="bad">{error}</Notice></div>}
       {!notes && !error && <Loading label="Loading…" />}

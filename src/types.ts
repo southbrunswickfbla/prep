@@ -69,7 +69,8 @@ export type UsageDay = { date: string; labels: { label: string; calls: number; t
 export type ModelStatus = { model: string; strong: boolean; spent: boolean };
 export type ProviderStatus = { name: string; main: boolean; spent: boolean; studentText: boolean };
 export type AdminOverview = { events: EventSummary[]; flagged: FlaggedQuestion[]; target: number; aiReady: boolean; model: string; usage?: UsageDay[]; models?: ModelStatus[]; providers?: ProviderStatus[];
-  bank?: { have: number; want: number; eventsFull: number; events: number; budget: number; usedToday: number; focus?: boolean } };
+  bank?: { have: number; want: number; eventsFull: number; events: number; budget: number; usedToday: number; focus?: boolean };
+  checks?: { written?: number; kept?: number; giveaway?: number; failed?: number }; legacy?: number };
 
 export type StudyNotes = { content: string; updated: string };
 

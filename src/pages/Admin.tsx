@@ -290,16 +290,23 @@ export function Admin() {
 
       {ov.usage && <UsagePanel days={ov.usage} models={ov.models} providers={ov.providers} />}
 
-      <section className="cut grid gap-6 bg-navy-900 p-6 text-white sm:grid-cols-2">
+      <section className="ledger cut-corner grid gap-6 p-6 text-white [--cut:30px] sm:grid-cols-2 sm:p-8">
         <div>
           <h2 className="font-semiwide text-xl font-extrabold text-gold">Tests</h2>
           <p className="mt-2 text-[14px] font-bold text-navy-100">Topics {topicsHave}/{topicsWant}</p>
           {ov.bank && ov.bank.want > 0 && (
             <div className="mt-2">
-              <p className="text-[14px] font-bold text-navy-100">Questions {ov.bank.have.toLocaleString()}/{ov.bank.want.toLocaleString()}</p>
-              <div className="mt-2 h-2 bg-white/15"><div className="h-full bg-gold" style={{ width: `${Math.round((ov.bank.have / ov.bank.want) * 100)}%` }} /></div>
+              <p className="text-[14px] font-bold text-navy-100">Checked questions {ov.bank.have.toLocaleString()}/{ov.bank.want.toLocaleString()}</p>
+              <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/15"><div className="h-full rounded-full bg-gold" style={{ width: `${Math.round((ov.bank.have / ov.bank.want) * 100)}%` }} /></div>
             </div>
           )}
+          {(ov.checks?.written || ov.legacy) ? (
+            <p className="mt-3 text-[13px] text-navy-100">
+              {ov.checks?.written ? `Today: ${ov.checks.kept || 0} kept, ${(ov.checks.giveaway || 0) + (ov.checks.failed || 0)} thrown out` : ''}
+              {ov.checks?.written && ov.legacy ? ' · ' : ''}
+              {ov.legacy ? `${ov.legacy.toLocaleString()} old left` : ''}
+            </p>
+          ) : null}
           {(topicsHave < topicsWant || fbla) && (
             <button className={`${btn.gold} mt-4`} disabled={!!fbla?.running} onClick={() => void loadAll()}>{fbla?.running ? 'Loading…' : 'Load tests'}</button>
           )}
@@ -331,7 +338,7 @@ export function Admin() {
         ) : (
           <div className="mt-4 overflow-x-auto">
             <table className="w-full min-w-[760px] border-collapse bg-white text-left text-[14px]">
-              <thead><tr className="bg-navy-900 text-white">
+              <thead><tr className="border-b border-line bg-mist text-[13px] text-ink-2">
                 <th className="px-4 py-3 font-bold">Event</th>
                 <th className="px-4 py-3 text-right font-bold">Members</th>
                 <th className="px-4 py-3 text-right font-bold">Answered</th>

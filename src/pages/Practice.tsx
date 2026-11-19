@@ -59,12 +59,12 @@ export function EventList() {
 function LevelPicker({ value, onChange }: { value: Level; onChange: (l: Level) => void }) {
   return (
     <div>
-      <div role="radiogroup" aria-label="Level" className="inline-grid grid-cols-3 border-[1.5px] border-navy-900">
+      <div role="radiogroup" aria-label="Level" className="inline-grid grid-cols-3 gap-1 rounded-xl bg-mist p-1">
         {LEVELS.map((l) => {
           const on = value === l.id;
           return (
             <button key={l.id} role="radio" aria-checked={on} onClick={() => onChange(l.id)}
-              className={`px-5 py-2 font-wide text-[15px] font-black transition-colors ${on ? 'bg-navy-900 text-gold' : 'bg-white text-navy-900 hover:bg-navy-100'}`}>
+              className={`rounded-lg px-5 py-2 font-wide text-[15px] font-bold transition-colors ${on ? 'bg-navy-900 text-gold shadow-[0_6px_14px_-8px_rgba(21,29,71,0.7)]' : 'text-ink-2 hover:text-ink'}`}>
               {l.label}
             </button>
           );
@@ -130,7 +130,7 @@ export function EventDetail() {
       {ready && (
         <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
           <section>
-            <div className="cut bg-white p-6 shadow-[inset_0_0_0_1px_var(--color-line)]">
+            <div className="cut bg-white p-6">
               <LevelPicker value={level} onChange={pickLevel} />
               <div className="mt-5 grid gap-3 sm:grid-cols-2">
                 <button className={`${btn.gold} justify-between py-3.5`} disabled={!!starting} onClick={() => start('drill')}>
@@ -145,7 +145,7 @@ export function EventDetail() {
               <ul className="mt-4 divide-y divide-line border-t border-line">
                 {modes.filter((m) => m.mode !== 'drill').map((m) => (
                   <li key={m.mode} className="flex items-center justify-between gap-3 py-3">
-                    <span className="font-bold text-navy-950">{m.title}</span>
+                    <span className="font-semibold text-ink">{m.title}</span>
                     <button className={btn.quiet} disabled={!!starting || m.disabled} onClick={() => start(m.mode)}>{starting === m.mode ? 'Starting…' : 'Start'}</button>
                   </li>
                 ))}
@@ -154,7 +154,7 @@ export function EventDetail() {
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {LEVELS.filter((l) => bests.some((b) => b.level === l.id)).map((l) => {
                     const b = bests.find((x) => x.level === l.id)!;
-                    return <span key={l.id} className="bg-navy-100 px-2 py-1 text-[12px] font-bold text-navy-900">{l.label} best {b.best}%</span>;
+                    return <span key={l.id} className="rounded-full bg-blue-50 px-2.5 py-1 text-[12px] font-semibold text-navy-800">{l.label} best {b.best}%</span>;
                   })}
                 </div>
               )}
@@ -167,20 +167,20 @@ export function EventDetail() {
           </section>
 
           <section>
-            <h2 className="border-b-[3px] border-navy-900 pb-2 font-wide text-[18px] font-black text-navy-950">Topics</h2>
-            <ul className="divide-y divide-line">
+            <h2 className="font-semiwide text-[24px] font-bold text-ink">Topics</h2>
+            <ul className="mt-3 divide-y divide-line border-y border-line">
               {event.topics.map((t) => {
                 const m = topicMastery(data.mastery, event.id, t.name);
                 return (
                   <li key={t.name} className="py-3">
                     <div className="flex items-baseline justify-between gap-3">
-                      <span className="min-w-0 font-bold text-navy-950">{t.name}</span>
+                      <span className="min-w-0 font-semibold text-ink [font-stretch:106%]">{t.name}</span>
                       <span className="shrink-0 text-[13px] font-bold tabular-nums text-ink-2">{m.pct === null ? '' : `${m.pct}%`}</span>
                     </div>
                     <div className="mt-2 flex items-center gap-4">
                       <div className="flex-1"><Bar pct={m.pct} /></div>
-                      <Link to={`/study/${event.id}/${encodeURIComponent(t.name)}`} className="text-[13px] font-bold text-blue hover:underline">Study</Link>
-                      <button className="text-[13px] font-bold text-blue hover:underline disabled:opacity-40" disabled={!!starting} onClick={() => start('drill', t.name)}>
+                      <Link to={`/study/${event.id}/${encodeURIComponent(t.name)}`} className="text-[13px] font-semibold text-blue hover:underline">Study</Link>
+                      <button className="text-[13px] font-semibold text-blue hover:underline disabled:opacity-40" disabled={!!starting} onClick={() => start('drill', t.name)}>
                         {starting === 'drill' + t.name ? 'Starting…' : 'Drill'}
                       </button>
                     </div>

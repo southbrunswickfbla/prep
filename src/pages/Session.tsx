@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router';
 import { api, errorText } from '../lib/api';
 import { useData } from '../lib/data';
 import { clock, LETTERS, plural } from '../lib/format';
-import { btn, Notice, useFocusMode } from '../components/Layout';
+import { BackLink, btn, Notice, useFocusMode } from '../components/Layout';
 import { SESSION_KEY } from './Practice';
 import type { Question, StartRes } from '../types';
 
@@ -197,7 +197,7 @@ export function Session() {
                 const rev = s.review.includes(x.id);
                 return (
                   <button key={x.id} onClick={() => go(i)} aria-label={`Question ${i + 1}${done ? ', answered' : ''}${rev ? ', marked for review' : ''}`}
-                    className={`h-8 text-[12px] font-black tabular-nums ${i === s.index ? 'outline-2 outline-gold' : ''} ${rev ? 'bg-gold text-navy-950' : done ? 'bg-white text-navy-950' : 'bg-white/10 text-white/70 hover:bg-white/20'}`}>{i + 1}</button>
+                    className={`h-8 rounded-md text-[12px] font-bold tabular-nums ${i === s.index ? 'outline-2 outline-gold' : ''} ${rev ? 'bg-gold text-navy-950' : done ? 'bg-white text-navy-950' : 'bg-white/10 text-white/70 hover:bg-white/20'}`}>{i + 1}</button>
                 );
               })}
             </div>
@@ -217,32 +217,29 @@ export function Session() {
       <section className="px-5 py-5 sm:px-10 lg:py-8">
         <div className="mx-auto max-w-3xl">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <Link to={`/practice/${s.start.eventId}`} className="inline-flex items-center gap-1.5 text-[14px] font-bold text-ink-2 hover:text-navy-950">
-              <svg viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true"><path d="M13 8H4M8 3.5 3.5 8 8 12.5" /></svg>
-              Leave
-            </Link>
+            <BackLink to={`/practice/${s.start.eventId}`} label="Leave" />
             <span className="truncate text-[14px] font-semibold text-ink-2">{s.start.eventName}</span>
           </div>
 
           <div className="mt-4 flex items-center gap-3">
-            <div className="h-1.5 flex-1 bg-navy-100"><div className="h-full bg-gold transition-[width]" style={{ width: `${((s.index + 1) / total) * 100}%` }} /></div>
+            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-navy-100"><div className="h-full rounded-full bg-gold transition-[width]" style={{ width: `${((s.index + 1) / total) * 100}%` }} /></div>
             <span className="text-[13px] font-bold tabular-nums text-ink-2">{s.index + 1} / {total}</span>
           </div>
 
           <article className="mt-6">
-            <div className="text-[13px] font-bold text-blue">{q.topic}</div>
-            <h1 className="mt-1.5 font-semiwide text-[clamp(19px,2.1vw,24px)] font-bold leading-snug text-navy-950">{q.stem}</h1>
+            <div className="text-[13px] font-semibold text-blue">{q.topic}</div>
+            <h1 className="mt-1.5 font-semiwide text-[clamp(19px,2.1vw,24px)] font-semibold leading-snug text-ink">{q.stem}</h1>
             <div className="mt-5 grid gap-2" role="radiogroup" aria-label="Answer choices">
               {q.choices.map((c, i) => {
                 const picked = chosen === i;
                 const isAnswer = checked && i === q.answer;
                 const isWrongPick = checked && picked && i !== q.answer;
-                const tone = isAnswer ? 'border-good bg-good-100' : isWrongPick ? 'border-bad bg-bad-100' : picked ? 'border-navy-900 bg-navy-100' : 'border-line bg-white hover:border-navy-200';
-                const badge = isAnswer ? 'bg-good text-white' : isWrongPick ? 'bg-bad text-white' : picked ? 'bg-navy-900 text-gold' : 'bg-paper text-navy-900';
+                const tone = isAnswer ? 'border-good bg-good-100' : isWrongPick ? 'border-bad bg-bad-100' : picked ? 'border-blue bg-blue-50' : 'border-line bg-white hover:border-[#c5cadb] hover:shadow-[var(--shadow-card)]';
+                const badge = isAnswer ? 'bg-good text-white' : isWrongPick ? 'bg-bad text-white' : picked ? 'bg-blue text-white' : 'bg-mist text-navy-900';
                 return (
                   <button key={i} role="radio" aria-checked={picked} disabled={checked || submitting} onClick={() => choose(i)}
-                    className={`flex items-center gap-3.5 border-2 px-3.5 py-3 text-left text-[16px] transition-colors ${tone} disabled:cursor-default`}>
-                    <span className={`grid h-7 w-7 shrink-0 place-items-center font-wide text-[13px] font-black ${badge}`}>{LETTERS[i]}</span>
+                    className={`flex items-center gap-3.5 rounded-xl border-2 px-3.5 py-3 text-left text-[16px] transition-[border-color,background-color,box-shadow] ${tone} disabled:cursor-default`}>
+                    <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[14px] font-bold [font-stretch:110%] ${badge}`}>{LETTERS[i]}</span>
                     <span className="font-medium text-ink">{c}</span>
                   </button>
                 );
@@ -250,7 +247,7 @@ export function Session() {
             </div>
 
             {checked && (
-              <div className={`mt-4 border-l-4 px-4 py-3 ${chosen === q.answer ? 'border-good bg-good-100' : 'border-bad bg-bad-100'}`} role="status">
+              <div className={`mt-4 rounded-xl border px-4 py-3 ${chosen === q.answer ? 'border-good/25 bg-good-100' : 'border-bad/20 bg-bad-100'}`} role="status">
                 <div className={`font-semiwide font-extrabold ${chosen === q.answer ? 'text-good' : 'text-bad'}`}>
                   {chosen === q.answer ? 'Correct.' : `Not quite. The answer is ${LETTERS[q.answer ?? 0]}.`}
                 </div>
@@ -258,7 +255,7 @@ export function Session() {
               </div>
             )}
 
-            <div className="sticky bottom-0 -mx-5 mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line bg-paper/95 px-5 py-3 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:px-0 sm:py-0">
+            <div className="sticky bottom-0 -mx-5 mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line bg-white/95 px-5 py-3 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:px-0 sm:py-0">
               {action}
               <Report q={q} />
             </div>

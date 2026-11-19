@@ -1,90 +1,110 @@
 @import "tailwindcss";
 @import "@fontsource-variable/archivo/wdth.css";
 
-/* Matches the chapter site: Archivo wide and bold, navy and gold, angled cut corners. */
+/* The chapter site's design system (southbrunswickfbla.github.io): Archivo, ink navy, gold, action blue,
+   rounded cards, one cut corner on feature panels, slanted section edges, and the FBLA mark as shards. */
 @theme {
-  --font-sans: "Archivo Variable", "Archivo", "Arial", system-ui, sans-serif;
-  --color-navy-950: #06122e;
-  --color-navy-900: #0b1f4d;
-  --color-navy-800: #13295e;
-  --color-navy-700: #1d3a7a;
-  --color-navy-200: #c3cde6;
-  --color-navy-100: #e3e8f5;
-  --color-blue: #1d52bc;
-  --color-gold: #f2b33d;
-  --color-gold-300: #f7cd72;
-  --color-gold-100: #fdf1d6;
-  --color-paper: #f4f5f9;
-  --color-line: #dce1ec;
-  --color-ink: #0d1a3a;
-  --color-ink-2: #4b5878;
-  --color-ink-3: #7a85a2;
-  --color-good: #167049;
-  --color-good-100: #ddf2e7;
-  --color-bad: #b3302a;
-  --color-bad-100: #fce8e5;
+  --font-sans: "Archivo Variable", "Archivo", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-weight-black: 820;
+  --font-weight-extrabold: 760;
+
+  --color-navy-950: #0e1436;
+  --color-navy-900: #151d47;
+  --color-navy-800: #1e285c;
+  --color-navy-700: #283470;
+  --color-navy-200: #dfe3ee;
+  --color-navy-100: #eef0f6;
+  --color-blue: #2f55b5;
+  --color-blue-50: #f0f3fb;
+  --color-gold: #e8b340;
+  --color-gold-300: #f2cf7e;
+  --color-gold-100: #fbefd6;
+  --color-gold-700: #7f530a;
+  --color-paper: #f4f5fa;
+  --color-mist: #f4f5fa;
+  --color-line: #dfe3ee;
+  --color-ink: #151d47;
+  --color-ink-2: #555c7e;
+  --color-ink-3: #8a90aa;
+  --color-good: #17703d;
+  --color-good-100: #e3f3e9;
+  --color-bad: #b42318;
+  --color-bad-100: #fdecea;
   --breakpoint-xs: 420px;
+
+  --shadow-card: 0 1px 0 #151d470a, 0 10px 30px -18px #151d4747;
+  --shadow-card-hover: 0 1px 0 #151d470d, 0 18px 40px -20px #151d4761;
 }
 
 @custom-variant short (@media (max-height: 760px));
 
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
 body {
   margin: 0;
-  background: var(--color-paper);
+  background: #fff;
   color: var(--color-ink);
   font-family: var(--font-sans);
+  font-weight: 420;
   font-stretch: 100%;
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
 }
-:focus-visible { outline: 3px solid var(--color-gold); outline-offset: 2px; }
+h1, h2, h3, h4 { letter-spacing: -0.012em; text-wrap: balance; }
+:focus-visible { outline: 2px solid var(--color-blue); outline-offset: 2px; }
 ::selection { background: var(--color-gold-300); color: var(--color-navy-950); }
 
-@utility font-wide { font-stretch: 125%; }
-@utility font-semiwide { font-stretch: 112.5%; }
+/* Archivo's width axis: wide for display type, a little wide for headings. */
+@utility font-wide { font-stretch: 122%; letter-spacing: -0.02em; }
+@utility font-semiwide { font-stretch: 110%; }
+@utility display { font-stretch: 122%; font-weight: 820; letter-spacing: -0.025em; line-height: 0.96; }
 
-/* Angled cut corners, top-left and bottom-right */
+/* Cards: rounded, with a hairline and a soft drop shadow. */
 @utility cut {
-  clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px);
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px var(--color-line), var(--shadow-card);
 }
-@utility cut-sm {
-  clip-path: polygon(9px 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%, 0 9px);
-}
+@utility cut-sm { border-radius: 10px; }
+/* Feature panels: one cut corner, top right, like the chapter site's "Next up" and call-to-action panels. */
 @utility cut-lg {
-  clip-path: polygon(28px 0, 100% 0, 100% calc(100% - 28px), calc(100% - 28px) 100%, 0 100%, 0 28px);
+  clip-path: polygon(0 0, calc(100% - var(--cut, 28px)) 0, 100% var(--cut, 28px), 100% 100%, 0 100%);
 }
-
-/* Navy ledger paper: ruled lines, a gold margin rule, soft glows */
+@utility cut-corner {
+  clip-path: polygon(0 0, calc(100% - var(--cut, 28px)) 0, 100% var(--cut, 28px), 100% 100%, 0 100%);
+}
+/* Slanted bottom edge on page bands. */
+@utility cut-edge {
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--cut, 48px)), 0 100%);
+}
+/* The navy of the chapter site's hero: faint ruled lines and two soft glows. */
 @utility ledger {
   background-color: var(--color-navy-900);
   background-image:
-    linear-gradient(90deg, transparent 54px, rgb(242 179 61 / 0.6) 54px, rgb(242 179 61 / 0.6) 56px, transparent 56px),
-    repeating-linear-gradient(180deg, transparent 0 31px, rgb(255 255 255 / 0.06) 31px 32px),
-    radial-gradient(700px 360px at 100% 0%, rgb(29 82 188 / 0.5), transparent 70%);
+    repeating-linear-gradient(to bottom, rgb(255 255 255 / 0.045) 0 1px, transparent 1px 36px),
+    radial-gradient(900px 560px at 8% -10%, rgb(65 103 200 / 0.45), transparent 62%),
+    radial-gradient(820px 560px at 100% 112%, rgb(232 179 64 / 0.16), transparent 60%);
 }
+/* Full-width band inside the centered page column. */
+@utility bleed { margin-inline: calc(50% - 50cqw); }
 
-@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-@utility animate-rise { animation: rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
-@keyframes pulse-ring { from { box-shadow: 0 0 0 0 rgb(242 179 61 / 0.6); } to { box-shadow: 0 0 0 14px rgb(242 179 61 / 0); } }
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@utility animate-rise { animation: rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@keyframes pulse-ring { from { box-shadow: 0 0 0 0 rgb(232 179 64 / 0.55); } to { box-shadow: 0 0 0 14px rgb(232 179 64 / 0); } }
 @utility animate-ring { animation: pulse-ring 1.2s ease-out 2; }
+/* The FBLA mark's three shards fly in and lock together. */
+@keyframes shard-in { from { opacity: 0; transform: translate(var(--dx, 0), var(--dy, 0)) rotate(var(--rot, 0deg)) scale(0.92); } to { transform: none; } }
+.shard { transform-box: fill-box; transform-origin: center; animation: shard-in 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 
-/* Answer-sheet bubbles: the landing page's one animated moment. */
-@keyframes bubble-fill { from { background-color: transparent; transform: scale(0.6); } 60% { transform: scale(1.12); } to { background-color: var(--color-gold); transform: none; } }
-@utility bubble-fill { animation: bubble-fill 0.42s cubic-bezier(0.3, 1.4, 0.5, 1) both; }
-
-/* Ruled rows, like a rating sheet. */
-@utility rule-top { box-shadow: inset 0 3px 0 var(--color-navy-900); }
-
-html { scrollbar-gutter: stable; }
-
-/* Form controls: square and crisp. */
+/* Form controls, as on the chapter site. */
 @layer base {
-  input[type='text'], input[type='search'], input[type='email'], input[type='number'], input[type='date'], select, textarea {
-    background: #fff; border: 1.5px solid var(--color-line); border-radius: 0; color: var(--color-ink);
+  input:not([type]), input[type='text'], input[type='search'], input[type='email'], input[type='number'], input[type='date'], select, textarea {
+    background: #fff; border: 1px solid var(--color-line); border-radius: 10px; color: var(--color-ink);
+    transition: border-color 0.15s, box-shadow 0.15s;
   }
-  input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; border-color: var(--color-navy-900); box-shadow: 0 0 0 3px rgb(242 179 61 / 0.45); }
+  input:hover, select:hover, textarea:hover { border-color: #c5cadb; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; border-color: var(--color-blue); box-shadow: 0 0 0 3px rgb(47 85 181 / 0.18); }
+  input::placeholder, textarea::placeholder { color: var(--color-ink-3); }
 }

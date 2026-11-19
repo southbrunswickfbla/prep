@@ -1,44 +1,49 @@
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { Link } from 'react-router';
 
-/** A strip of answer-sheet bubbles that fill in gold on load. The landing page's one animated moment. */
-const PATTERN = [2, 0, 3, 1, 1, 2, 0, 3];
-export function AnswerSheet({ rows = 8 }: { rows?: number }) {
+/* The FBLA mark as three shards (navy, blue, gold), drawn the way the chapter site draws it. */
+const TONES = {
+  full: { navy: '#283470', blue: '#3F64B8', gold: '#E8B340', navyOp: 1, blueOp: 1, goldOp: 1 },
+  night: { navy: '#2C3A82', blue: '#4A70CC', gold: '#E8B340', navyOp: 0.55, blueOp: 0.42, goldOp: 0.95 },
+  quiet: { navy: '#283470', blue: '#3F64B8', gold: '#E8B340', navyOp: 0.045, blueOp: 0.07, goldOp: 0.4 },
+};
+const FLY: CSSProperties[] = [
+  { '--dx': '-46px', '--dy': '-34px', '--rot': '-16deg', animationDelay: '0.15s' } as CSSProperties,
+  { '--dx': '52px', '--dy': '-40px', '--rot': '18deg', animationDelay: '0.32s' } as CSSProperties,
+  { '--dx': '0px', '--dy': '56px', '--rot': '-9deg', animationDelay: '0.5s' } as CSSProperties,
+];
+export function Shards({ className = '', tone = 'full', assemble = false }: { className?: string; tone?: keyof typeof TONES; assemble?: boolean }) {
+  const t = TONES[tone];
+  const fly = (i: number) => (assemble ? { className: 'shard', style: FLY[i] } : {});
   return (
-    <div className="grid gap-2.5" aria-hidden="true">
-      {PATTERN.slice(0, rows).map((pick, r) => (
-        <div key={r} className="flex items-center gap-3">
-          <span className="w-6 text-right font-wide text-[13px] font-black tabular-nums text-navy-200">{r + 1}</span>
-          {['A', 'B', 'C', 'D'].map((l, c) => (
-            <span key={l} className="relative grid h-7 w-7 place-items-center rounded-full ring-2 ring-white/25">
-              {c === pick && <span className="bubble-fill absolute inset-0.5 rounded-full" style={{ animationDelay: `${300 + r * 110}ms` }} />}
-              <span className={`relative text-[12px] font-black ${c === pick ? 'text-navy-950' : 'text-white/45'}`}>{l}</span>
-            </span>
-          ))}
-        </div>
-      ))}
-    </div>
+    <svg viewBox="0 0 190 165" className={className} aria-hidden="true" focusable="false">
+      <g strokeLinejoin="round" strokeWidth={7}>
+        <path d="M14 134 L82 15 L110 77 L93 82 L24 136 Z" fill={t.navy} stroke={t.navy} opacity={t.navyOp} {...fly(0)} />
+        <path d="M104 13 L176 129 L113 119 L107 112 L127 99 Z" fill={t.blue} stroke={t.blue} opacity={t.blueOp} {...fly(1)} />
+        <path d="M79 104 L34 152 L165 152 L160 142 L89 131 Z" fill={t.gold} stroke={t.gold} opacity={t.goldOp} {...fly(2)} />
+      </g>
+    </svg>
   );
 }
 
-/** The three ways to practice. The first tile leads; the others follow it. */
+function Arrow({ className = 'h-4 w-4' }: { className?: string }) {
+  return <svg viewBox="0 0 16 16" className={className} fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true"><path d="M3 8h9M8 3.5 12.5 8 8 12.5" /></svg>;
+}
+
+/** The three ways to practice, as cards with a colored rule on top (gold, navy, blue). */
 export type Mode = { to: string; count: string; title: string };
+const RULES = ['bg-gold', 'bg-navy-700', 'bg-blue'];
 export function ModeTiles({ modes }: { modes: Mode[] }) {
   return (
-    <div className="grid gap-4 md:grid-cols-[1.25fr_1fr_1fr]">
+    <div className="grid gap-5 md:grid-cols-3">
       {modes.map((m, i) => (
-        <Link
-          key={m.to} to={m.to}
-          className={`cut-lg group flex min-h-[130px] flex-col md:min-h-[150px] justify-between p-6 transition-colors ${i === 0 ? 'bg-navy-900 text-white hover:bg-navy-800' : 'bg-white text-navy-950 hover:bg-navy-100/60'}`}
-        >
-          <div className={`font-wide text-[46px] font-black leading-none tracking-tight tabular-nums ${i === 0 ? 'text-gold' : 'text-navy-900'}`}>{m.count}</div>
-          <div>
-            <div className="mt-4 flex items-center justify-between gap-3">
-              <h2 className="font-wide text-[22px] font-black leading-tight">{m.title}</h2>
-              <span className={`cut-sm grid h-9 w-9 shrink-0 place-items-center transition-transform group-hover:translate-x-1 ${i === 0 ? 'bg-gold text-navy-950' : 'bg-navy-900 text-gold'}`} aria-hidden="true">
-                <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.4"><path d="M3 8h9M8 3.5 12.5 8 8 12.5" /></svg>
-              </span>
-            </div>
+        <Link key={m.to} to={m.to}
+          className="group relative flex min-h-[148px] flex-col justify-between overflow-hidden rounded-2xl bg-white p-6 shadow-[0_0_0_1px_var(--color-line),var(--shadow-card)] transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-[0_0_0_1px_var(--color-line),var(--shadow-card-hover)] short:min-h-[124px]">
+          <span className={`absolute inset-x-0 top-0 h-1 ${RULES[i % 3]}`} aria-hidden="true" />
+          <div className="display text-[52px] tabular-nums text-navy-900">{m.count}</div>
+          <div className="mt-5 flex items-center justify-between gap-3">
+            <h2 className="font-semiwide text-[20px] font-bold text-ink">{m.title}</h2>
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-mist text-navy-900 transition-[transform,background-color,color] group-hover:translate-x-1 group-hover:bg-blue group-hover:text-white" aria-hidden="true"><Arrow /></span>
           </div>
         </Link>
       ))}
@@ -46,25 +51,26 @@ export function ModeTiles({ modes }: { modes: Mode[] }) {
   );
 }
 
-/** Ruled event rows grouped by section, like the lines of a rating sheet. */
+/** Event rows grouped by section, like the chapter site's competitions list. */
 export type Row = { key: string; to: string; name: string; meta?: string; right?: ReactNode; dim?: boolean };
 export function RowSections({ sections }: { sections: { title: string; rows: Row[] }[] }) {
   return (
     <div className="grid gap-12">
       {sections.filter((s) => s.rows.length).map((s) => (
         <section key={s.title}>
-          <div className="flex items-baseline justify-between border-b-[3px] border-navy-900 pb-2">
-            <h2 className="font-wide text-[19px] font-black text-navy-950">{s.title}</h2>
-          </div>
-          <ul className="grid md:grid-cols-2 md:gap-x-10">
+          <h2 className="font-semiwide text-[24px] font-bold text-ink">{s.title}</h2>
+          <ul className="mt-3 grid border-t border-line md:grid-cols-2 md:gap-x-10">
             {s.rows.map((r) => (
               <li key={r.key} className="border-b border-line">
-                <Link to={r.to} className={`group -mx-2 flex items-center justify-between gap-4 px-2 py-3.5 transition-colors hover:bg-white ${r.dim ? 'opacity-55' : ''}`}>
+                <Link to={r.to} className={`group flex items-center justify-between gap-4 py-4 ${r.dim ? 'opacity-55' : ''}`}>
                   <span className="min-w-0">
-                    <span className="block truncate text-[16px] font-bold text-navy-950 group-hover:text-blue">{r.name}</span>
-                    {r.meta && <span className="block truncate text-[13px] text-ink-2">{r.meta}</span>}
+                    <span className="block truncate text-[16px] font-semibold text-ink transition-colors [font-stretch:106%] group-hover:text-blue">{r.name}</span>
+                    {r.meta && <span className="mt-0.5 block truncate text-[13px] text-ink-2">{r.meta}</span>}
                   </span>
-                  <span className="shrink-0">{r.right}</span>
+                  <span className="flex shrink-0 items-center gap-3">
+                    {r.right}
+                    <Arrow className="h-4 w-4 text-ink-3 transition-[transform,color] group-hover:translate-x-0.5 group-hover:text-blue" />
+                  </span>
                 </Link>
               </li>
             ))}
@@ -75,9 +81,23 @@ export function RowSections({ sections }: { sections: { title: string; rows: Row
   );
 }
 
-/** A small score readout used on the right of a row. */
+/** A small score pill used on the right of a row. */
 export function ScorePip({ pct, label }: { pct: number | null; label?: string }) {
-  if (pct === null) return label ? <span className="text-[13px] font-bold text-ink-3">{label}</span> : null;
-  const tone = pct >= 80 ? 'bg-good text-white' : pct >= 60 ? 'bg-gold text-navy-950' : 'bg-navy-100 text-navy-900';
-  return <span className={`cut-sm inline-block min-w-[52px] px-2 py-1 text-center font-wide text-[14px] font-black tabular-nums ${tone}`}>{pct}%</span>;
+  if (pct === null) return label ? <span className="text-[13px] font-semibold text-ink-3">{label}</span> : null;
+  const tone = pct >= 80 ? 'bg-good-100 text-good' : pct >= 60 ? 'bg-gold-100 text-gold-700' : 'bg-bad-100 text-bad';
+  return <span className={`inline-block min-w-[50px] rounded-full px-2.5 py-1 text-center text-[13px] font-bold tabular-nums [font-stretch:108%] ${tone}`}>{pct}%</span>;
+}
+
+/** The score panel at the top of a results page: navy, one cut corner, the FBLA mark. */
+export function ScoreHero({ pct, title, line }: { pct: number; title: string; line: ReactNode }) {
+  return (
+    <section className="ledger cut-corner relative grid gap-5 overflow-hidden px-6 py-8 text-white [--cut:36px] sm:px-10 sm:py-10 md:grid-cols-[auto_1fr] md:items-end md:gap-8">
+      <Shards tone="night" assemble className="pointer-events-none absolute -bottom-20 -right-16 w-[22rem] sm:w-[28rem]" />
+      <div className="display relative text-[clamp(72px,11vw,128px)] tabular-nums text-gold">{pct}%</div>
+      <div className="relative animate-rise">
+        <h1 className="font-wide text-[clamp(24px,3vw,34px)] font-bold leading-tight">{title}</h1>
+        <p className="mt-2 text-[17px] text-white/75">{line}</p>
+      </div>
+    </section>
+  );
 }
