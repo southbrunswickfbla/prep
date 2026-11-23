@@ -304,7 +304,7 @@ export function Admin() {
             <p className="mt-3 text-[13px] text-navy-100">
               {ov.checks?.written ? `Today: ${ov.checks.kept || 0} kept, ${(ov.checks.giveaway || 0) + (ov.checks.failed || 0)} thrown out` : ''}
               {ov.checks?.written && ov.legacy ? ' · ' : ''}
-              {ov.legacy ? `${ov.legacy.toLocaleString()} old left` : ''}
+              {ov.legacy ? `${ov.legacy.toLocaleString()} to check` : ''}
             </p>
           ) : null}
           {(topicsHave < topicsWant || fbla) && (

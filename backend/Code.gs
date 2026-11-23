@@ -1,5 +1,5 @@
 /**
- * SBHS FBLA Prep — backend (Google Apps Script), v4.2
+ * SBHS FBLA Prep — backend (Google Apps Script), v4.3
  *
  * Paste this into the Apps Script project attached to the "FBLA Prep Data" Google Sheet,
  * save, then run setup() once. Full steps are in SETUP.md.
@@ -28,8 +28,9 @@
  *  MEMBER_SHEET_TAB      default "Attendance".
  *  GEMINI_MODEL          default "gemini-flash-latest". Any free-tier text model from AI Studio works.
  *  BANK_TARGET           default 24 questions per topic (8 at each difficulty), more for events with few topics.
- *  QUESTION_CHECKS       default 2: how many separate AI checks every new question must pass before it's saved. Each
- *                        check answers the question without seeing the key; any disagreement or flaw throws it out.
+ *  QUESTION_CHECKS       default 2: how many separate AI checks a question must pass to count as checked. Each check
+ *                        answers the question without seeing the key; any disagreement or flaw throws it out. Checks run
+ *                        only on the timer, never while a member waits, so starting a test never needs AI credits.
  *  GROW_MAX              default 4: banks grow as members use them up, to at most this many times BANK_TARGET.
  *  GROW_WHEN_LEFT        default 6: a topic grows once a member has fewer than this many unseen questions left at a difficulty.
  *  TOPUP_ALL             default true: the timer fills every event on its own. "false" fills only practiced and priority events.
@@ -47,7 +48,7 @@
  *  AI_MIN_GAP_MS        default 6000. Minimum time between AI calls, to stay under the free per-minute limit.
  */
 
-const VERSION = 'v4.2';
+const VERSION = 'v4.3';
 const DEFAULT_MODEL = 'gemini-flash-latest';
 
 const TABS = {
@@ -514,45 +515,8 @@ function startSession(user, eventId, mode, topic, level) {
     const plan = planCounts(topics, size, mode, stats);
     const allowed = function (q) { return mix[diffOf(q)] > 0; };
 
-    // Drills write new questions on the spot when a topic doesn't have enough at this level at all,
-    // or when this member has already seen nearly everything at this level (one batch, a few seconds).
-    // Full tests never wait on the AI; they ask the timer to grow the bank instead (noteDemand below).
-    if (mode !== 'full') {
-      const short = Object.keys(plan).map(function (name) {
-        const inTopic = bank.filter(function (q) { return q.topic === name; });
-        return { name: name, atLevel: inTopic.filter(allowed).length };
-      }).filter(function (x) { return x.atLevel < plan[x.name]; })
-        .sort(function (a, b) { return a.atLevel - b.atLevel; });
-      short.slice(0, 2).forEach(function (sh) {
-        try {
-          const rows = generateQuestions(ev, sh.name, num('DRILL_BATCH', 12), neediestDifficulty(bank, sh.name, mix));
-          generated += rows.length;
-          bank = bank.concat(rows.map(qFromRow));
-        } catch (err) {
-          if (!bank.some(function (q) { return q.topic === sh.name; })) throw err;
-        }
-      });
-      if (!generated) {
-        const cap = growCap(ev);
-        const worn = Object.keys(plan).map(function (name) {
-          const seen = stats[name] ? stats[name].seen : {};
-          const unseen = bank.filter(function (q) { return q.topic === name && allowed(q) && !seen[q.id]; }).length;
-          const d = leastUnseenDifficulty(bank, name, mix, seen);
-          const inBucket = bank.filter(function (q) { return q.topic === name && diffOf(q) === d; }).length;
-          return { name: name, unseen: unseen, d: d, room: cap - inBucket };
-        }).filter(function (x) { return x.room > 0 && x.unseen < plan[x.name]; })
-          .sort(function (a, b) { return a.unseen - b.unseen; });
-        if (worn.length) {
-          try {
-            const rows = generateQuestions(ev, worn[0].name, Math.min(num('DRILL_BATCH', 12), worn[0].room), worn[0].d);
-            generated += rows.length;
-            bank = bank.concat(rows.map(qFromRow));
-          } catch (err) {
-            console.warn('No new questions on the spot (' + err.message + '); using repeats.');
-          }
-        }
-      }
-    }
+    // Starting a test never calls the AI: it uses checked questions first, then unchecked ones, then repeats.
+    // Writing and checking happen on the timer (noteDemand below tells it where members are running low).
 
     const used = {};
     Object.keys(plan).forEach(function (name) {
@@ -587,7 +551,10 @@ function startSession(user, eventId, mode, topic, level) {
       rest.sort(function (a, b) { return (allowed(b) ? 1 : 0) - (allowed(a) ? 1 : 0); });
       rest.slice(0, size - chosen.length).forEach(function (q) { chosen.push(q); });
     }
-    if (!chosen.length) throw fail('not_ready', mode === 'full' ? 'Questions for this event are still being written. Try a quick drill, which writes new ones on the spot.' : 'No questions are ready for this event yet. Try again in a few minutes.');
+    if (!chosen.length) {
+      markWanted(ev.id);
+      throw fail('not_ready', topic ? 'No questions for this topic yet. They’re being written; try another topic for now.' : 'No questions for this event yet. They’re being written; check back soon.');
+    }
     noteDemand(ev, bank, stats, mix, topics.map(function (t) { return t.name; }), used);
   }
   chosen = shuffled(chosen);
@@ -637,17 +604,6 @@ function growCap(e) { return perBucket(e) * Math.max(1, num('GROW_MAX', 4)); }
 /** How many questions a topic should hold at one difficulty: the base target, or more once members have used it up. */
 function bucketTarget(e, grow, topicName, d) {
   return Math.min(growCap(e), Math.max(perBucket(e), Number(grow[topicName + '|' + d]) || 0));
-}
-/** The difficulty (of those this level uses) where this member has the fewest unseen questions, relative to how much the level uses it. */
-function leastUnseenDifficulty(bank, topicName, mix, seen) {
-  let best = null, bestScore = Infinity;
-  Object.keys(mix).forEach(function (d) {
-    if (!(mix[d] > 0)) return;
-    const n = bank.filter(function (q) { return q.topic === topicName && diffOf(q) === d && !seen[q.id]; }).length;
-    const score = n / mix[d];
-    if (score < bestScore) { bestScore = score; best = d; }
-  });
-  return best || 'medium';
 }
 /**
  * After a session is picked: for each topic and difficulty it used, if this member now has fewer than GROW_WHEN_LEFT
@@ -1375,23 +1331,23 @@ function generateQuestions(ev, topicName, count, difficulty, label, mix) {
     c.choices = order.map(function (o) { return c.choices[o]; });
     c.answer = order.indexOf(c.answer);
   });
-  const rawChecks = String(prop('QUESTION_CHECKS', '')).trim();
-  const checks = rawChecks === '' || !isFinite(Number(rawChecks)) ? 2 : Math.max(0, Math.min(4, Math.round(Number(rawChecks))));
-  const usedModels = writer ? [writer] : [];
-  const checkers = [];
-  for (let k = 0; k < checks && cand.length; k++) {
-    const keep = [];
-    let model = '';
-    for (let st = 0; st < cand.length; st += 12) {
-      const chunk = cand.slice(st, st + 12);
-      const r = checkAnswers(ev, topic.name, chunk, usedModels, job);
-      model = model || r.model;
-      chunk.forEach(function (c, i) { if (r.pass[i]) keep.push(c); });
-    }
-    tally.failed += cand.length - keep.length;
-    cand = keep;
-    if (model) { checkers.push(model); if (usedModels.indexOf(model) < 0) usedModels.push(model); }
+  const checks = checkCount();
+  let res;
+  try {
+    res = runChecks(ev, topic.name, cand, writer ? [writer] : [], job, checks);
+  } catch (err) {
+    // The AI ran out partway: keep these as unchecked so the timer checks them later instead of writing them again.
+    const waiting = cand.map(function (c) {
+      return { id: 'q' + Utilities.getUuid().replace(/-/g, '').slice(0, 12), eventId: ev.id, topic: topic.name, difficulty: c.difficulty, stem: c.stem,
+        choices: JSON.stringify(c.choices), answer: c.answer, explanation: c.explanation, flags: 0, status: 'legacy', created: nowIso(), source: 'unchecked: ' + (writer || '?') };
+    });
+    if (waiting.length) withLock(function () { appendRows('Questions', waiting); });
+    console.warn('Saved ' + waiting.length + ' new questions to check later (' + err.message + ').');
+    throw err;
   }
+  tally.failed = res.failed.length;
+  const checkers = res.checkers;
+  cand = res.kept;
 
   const rows = cand.map(function (c) {
     return {
@@ -1410,6 +1366,36 @@ function generateQuestions(ev, topicName, count, difficulty, label, mix) {
 }
 
 /* ---------- Checking questions before they go in the bank ---------- */
+
+/** QUESTION_CHECKS (default 2; 0 turns checks off, 4 at most). */
+function checkCount() {
+  const raw = String(prop('QUESTION_CHECKS', '')).trim();
+  return raw === '' || !isFinite(Number(raw)) ? 2 : Math.max(0, Math.min(4, Math.round(Number(raw))));
+}
+
+/**
+ * Runs the blind checks, each on a different model when there is one (skipping the models in usedModels first).
+ * Returns the questions that passed all of them. Throws if the AI can't run a check, so nothing is half-decided.
+ */
+function runChecks(ev, topicName, cand, usedModels, label, checks) {
+  const models = usedModels.slice();
+  const checkers = [];
+  let kept = cand.slice();
+  const failed = [];
+  for (let k = 0; k < checks && kept.length; k++) {
+    const keep = [];
+    let model = '';
+    for (let st = 0; st < kept.length; st += 12) {
+      const chunk = kept.slice(st, st + 12);
+      const r = checkAnswers(ev, topicName, chunk, models, label);
+      model = model || r.model;
+      chunk.forEach(function (c, i) { (r.pass[i] ? keep : failed).push(c); });
+    }
+    kept = keep;
+    if (model) { checkers.push(model); if (models.indexOf(model) < 0) models.push(model); }
+  }
+  return { kept: kept, failed: failed, checkers: checkers };
+}
 
 /** Four distinct, non-empty choices with no "all/none of the above". */
 function choicesOk(choices) {
@@ -1498,25 +1484,155 @@ function checksToday() {
   try { return JSON.parse(PropertiesService.getScriptProperties().getProperty(checksKey()) || '{}'); } catch (_) { return {}; }
 }
 
-/* ---------- Replacing the old, unchecked questions ----------
- * Questions written before v4.2 were never checked. Setup pulls the ones whose answer is clearly the longest choice
- * right away, and marks the rest "legacy": used only to fill a gap until checked questions replace them. The timer
- * retires a topic's legacy questions as soon as that topic has a full set of checked ones. */
-function setStatuses(changes) {
+/* ---------- Checking in the background ----------
+ * Unchecked questions ("legacy": the old ones, plus new ones whose checks couldn't run) stay usable while they wait.
+ * Each timer run checks a batch, starting with tests members practice and the RCE difficulties: passes become
+ * checked, failures retire. Old questions pulled only because the right answer was the longest choice get their
+ * wrong choices rewritten and are checked the same way. Topics that already have a full set of checked questions
+ * are skipped; their unchecked ones retire instead, which saves AI credits. */
+
+/** Sets columns on many question rows at once: changes[row] = { status, source, choices, answer }. */
+function updateRows(changes) {
   const rows = Object.keys(changes);
   if (!rows.length) return 0;
   withLock(function () {
     const sh = sheet('Questions');
-    const col = TABS.Questions.indexOf('status') + 1;
     const last = sh.getLastRow();
     if (last < 2) return;
-    const range = sh.getRange(2, col, last - 1, 1);
-    const vals = range.getValues();
-    rows.forEach(function (r) { const i = Number(r) - 2; if (i >= 0 && i < vals.length) vals[i][0] = changes[r]; });
-    range.setValues(vals);
+    ['status', 'source', 'choices', 'answer'].forEach(function (field) {
+      if (!rows.some(function (r) { return changes[r][field] !== undefined; })) return;
+      const range = sh.getRange(2, TABS.Questions.indexOf(field) + 1, last - 1, 1);
+      const vals = range.getValues();
+      rows.forEach(function (r) {
+        const i = Number(r) - 2;
+        if (i >= 0 && i < vals.length && changes[r][field] !== undefined) vals[i][0] = changes[r][field];
+      });
+      range.setValues(vals);
+    });
   });
   return rows.length;
 }
+
+/** Events a member tried to practice but found empty; the timer treats them like practiced events for two days. */
+function markWanted(eventId) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    let w = {};
+    try { w = JSON.parse(props.getProperty('wanted_events') || '{}') || {}; } catch (_) { w = {}; }
+    w[eventId] = Date.now();
+    props.setProperty('wanted_events', JSON.stringify(w));
+  } catch (_) { /* never blocks a member */ }
+}
+/** Events to work on first: ones members practiced, PRIORITY_EVENTS, and ones members found empty lately. */
+function priorityEvents(events) {
+  const first = {};
+  readAll('Stats', 5).forEach(function (r) { if (Number(r.attempts) > 0) first[r.eventId] = true; });
+  const prio = {};
+  splitList(prop('PRIORITY_EVENTS', '')).forEach(function (n) { prio[norm(n)] = true; });
+  let wanted = {};
+  try { wanted = JSON.parse(prop('wanted_events', '{}')) || {}; } catch (_) { wanted = {}; }
+  const out = {};
+  events.forEach(function (e) {
+    if (first[e.id] || prio[norm(e.name)] || (wanted[e.id] && Date.now() - wanted[e.id] < 2 * 86400000)) out[e.id] = true;
+  });
+  return out;
+}
+const CLOSED_SOURCES = ['checked', 'rejected', 'replaced', 'dropped'];
+function closedSource(src) { src = String(src || ''); return CLOSED_SOURCES.some(function (p) { return src.indexOf(p) === 0; }); }
+
+/** The next batch of unchecked questions to check, or null. */
+function nextCheckJob() {
+  const events = readEvents();
+  const byId = {};
+  events.forEach(function (e) { byId[e.id] = e; });
+  const first = priorityEvents(events);
+  const all = String(prop('TOPUP_ALL', 'true')).toLowerCase() !== 'false';
+  const hardLast = String(prop('FILL_HARD_LAST', 'true')).toLowerCase() !== 'false';
+  const rows = readAll('Questions');
+  const checked = {};
+  rows.forEach(function (r) { if (r.status === 'active') { const k = r.eventId + '|' + r.topic + '|' + diffOf(r); checked[k] = (checked[k] || 0) + 1; } });
+  const groups = {};
+  rows.forEach(function (r) {
+    const e = byId[r.eventId];
+    if (!r.id || !e || !e.topics.some(function (t) { return t.name === r.topic; })) return;
+    let kind = '';
+    if (r.status === 'legacy' && String(r.source || '').indexOf('rejected') !== 0) kind = 'check';
+    else if (r.status === 'retired' && !closedSource(r.source)) {
+      const q = qFromRow(r);
+      if (q.choices.length === 4 && answerStandsOut(q.choices, q.answer)) kind = 'repair';
+    }
+    if (!kind) return;
+    const d = diffOf(r);
+    const k = r.eventId + '|' + r.topic + '|' + d;
+    if ((checked[k] || 0) >= perBucket(e)) return; // enough checked questions here already
+    const gk = k + '|' + kind;
+    if (!groups[gk]) groups[gk] = { e: e, topic: r.topic, d: d, kind: kind, rows: [], have: checked[k] || 0 };
+    groups[gk].rows.push(r);
+  });
+  let best = null;
+  Object.keys(groups).forEach(function (gk) {
+    const g = groups[gk];
+    g.rank = first[g.e.id] ? 0 : 1;
+    if (g.rank === 1 && !all) return;
+    g.tier = hardLast && g.d === 'hard' ? 1 : 0;
+    g.kindRank = g.kind === 'check' ? 0 : 1;
+    g.key = [g.tier, g.rank, g.kindRank, g.have]; // lower is sooner, compared in order
+    if (!best || before(g.key, best.key)) best = g;
+  });
+  if (best) best.rows = shuffled(best.rows).slice(0, 12);
+  return best;
+}
+
+function before(a, b) { for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) return a[i] < b[i]; } return false; }
+
+/** Checks one batch from nextCheckJob and promotes or retires each question. */
+function runCheckJob(job, label) {
+  const ev = job.e;
+  let cand = job.rows.map(function (r) {
+    const q = qFromRow(r);
+    return { row: r._row, stem: q.stem, choices: q.choices.slice(), answer: q.answer, source: String(r.source || ''), rewritten: false };
+  });
+  const tally = { written: cand.length, kept: 0, giveaway: 0, failed: 0 };
+  const changes = {};
+  const loud = cand.filter(function (c) { return answerStandsOut(c.choices, c.answer); });
+  if (loud.length) {
+    const before = loud.map(function (c) { return JSON.stringify(c.choices); });
+    balanceChoices(ev, job.topic, loud, label); // throws if the AI is out; nothing changes then
+    loud.forEach(function (c, i) { if (JSON.stringify(c.choices) !== before[i]) c.rewritten = true; });
+  }
+  cand = cand.filter(function (c) {
+    if (choicesOk(c.choices) && !answerStandsOut(c.choices, c.answer)) return true;
+    changes[c.row] = { status: 'retired', source: ('rejected: answer was the longest | ' + c.source).slice(0, 200) };
+    tally.giveaway++;
+    return false;
+  });
+  cand.forEach(function (c) {
+    if (!c.rewritten) return;
+    const order = shuffled([0, 1, 2, 3]);
+    c.choices = order.map(function (o) { return c.choices[o]; });
+    c.answer = order.indexOf(c.answer);
+  });
+  const writer = cand[0] && cand[0].source.indexOf('unchecked: ') === 0 ? cand[0].source.slice(11) : '';
+  const checks = checkCount();
+  const res = runChecks(ev, job.topic, cand, writer && writer !== '?' ? [writer] : [], label, checks);
+  res.kept.forEach(function (c) {
+    const was = c.source.replace(/^unchecked: /, '');
+    changes[c.row] = { status: 'active', source: ('checked ' + checks + 'x: ' + [was || 'old'].concat(res.checkers).join(' / ')).slice(0, 200) };
+    if (c.rewritten) { changes[c.row].choices = JSON.stringify(c.choices); changes[c.row].answer = c.answer; }
+  });
+  res.failed.forEach(function (c) { changes[c.row] = { status: 'retired', source: ('rejected: failed a check | ' + c.source).slice(0, 200) }; });
+  tally.kept = res.kept.length;
+  tally.failed = res.failed.length;
+  updateRows(changes);
+  recordChecks(tally);
+  console.log('Checked ' + tally.written + (job.kind === 'repair' ? ' pulled' : ' unchecked') + ' questions for ' + ev.name + ' / ' + job.topic + ': ' + tally.kept + ' kept, ' + (tally.giveaway + tally.failed) + ' retired.');
+  return tally;
+}
+
+/* ---------- Replacing the old, unchecked questions ----------
+ * Questions written before v4.2 were never checked. Setup pulls the ones whose answer is clearly the longest choice
+ * right away, and marks the rest "legacy": used only to fill a gap until checked questions replace them. The timer
+ * retires a topic's legacy questions as soon as that topic has a full set of checked ones. */
 function isChecked(r) { return String(r.source || '').indexOf('checked') === 0; }
 function retireOldQuestions(all) {
   const changes = {};
@@ -1525,10 +1641,11 @@ function retireOldQuestions(all) {
     if (!r.id || isChecked(r)) return;
     if (r.status !== 'active' && !(all && r.status === 'legacy')) return;
     const q = qFromRow(r);
-    if (all || q.choices.length !== 4 || answerStandsOut(q.choices, q.answer)) { changes[r._row] = 'retired'; pulled++; }
-    else { changes[r._row] = 'legacy'; legacy++; }
+    if (all) { changes[r._row] = { status: 'retired', source: ('dropped by hand | ' + (r.source || '')).slice(0, 200) }; pulled++; }
+    else if (q.choices.length !== 4 || answerStandsOut(q.choices, q.answer)) { changes[r._row] = { status: 'retired' }; pulled++; }
+    else { changes[r._row] = { status: 'legacy' }; legacy++; }
   });
-  setStatuses(changes);
+  updateRows(changes);
   return { pulled: pulled, legacy: legacy };
 }
 /** Editor function: retire every old, unchecked question now, instead of as checked ones replace them. */
@@ -1538,7 +1655,7 @@ function retireAllOldQuestions() {
 }
 /** Timer: once a topic and difficulty has a full set of checked questions, its legacy ones retire. */
 function retireReplaced() {
-  const qs = readAll('Questions', 10);
+  const qs = readAll('Questions');
   const events = {};
   readEvents().forEach(function (e) { events[e.id] = e; });
   const have = {};
@@ -1547,9 +1664,9 @@ function retireReplaced() {
   qs.forEach(function (r) {
     if (r.status !== 'legacy') return;
     const e = events[r.eventId];
-    if (!e || (have[r.eventId + '|' + r.topic + '|' + diffOf(r)] || 0) >= perBucket(e)) changes[r._row] = 'retired';
+    if (!e || (have[r.eventId + '|' + r.topic + '|' + diffOf(r)] || 0) >= perBucket(e)) changes[r._row] = { status: 'retired', source: 'replaced' };
   });
-  const n = setStatuses(changes);
+  const n = updateRows(changes);
   if (n) console.log('Retired ' + n + ' old questions that checked ones have replaced.');
   return n;
 }
@@ -2557,13 +2674,20 @@ function topUpBanks() {
     if (Date.now() - started < 2 * 60 * 1000) autoLoad(j.id, j.name, function () { loadRubric(j); }, function (note) { saveJudgingNote(j, note); });
   });
 
-  // Then write questions, every event, without anyone clicking anything. A daily budget keeps
-  // the timer from using up the AI allowance members need during the day.
+  // Then check and write questions, every event, without anyone clicking anything. A daily budget keeps
+  // the timer from using up the AI allowance members need for presentations and role plays.
   const budget = num('TOPUP_DAILY_TOKENS', 400000);
   for (let i = 0; i < batches && Date.now() - started < 4 * 60 * 1000; i++) {
     if (tokensToday('Filling question banks') >= budget) { console.log('Daily budget for filling question banks reached.'); return; }
+    const job = nextCheckJob();
     const best = nextBucket();
-    if (!best) return;
+    if (!job && !best) return;
+    // Checking what members already use comes before writing more, unless a topic has nothing at all.
+    const checkFirst = job && (!best || (best.n > 0 && (job.tier < best.tier || (job.tier === best.tier && job.rank <= best.rank))) || job.rank < best.rank);
+    if (checkFirst) {
+      try { runCheckJob(job, 'Filling question banks'); } catch (err) { console.warn('Checking paused: ' + err.message); return; }
+      continue;
+    }
     try {
       // Hard (NLC) questions go to the strong model on their own; easy and medium share one call on a light model.
       const need = function (d) { return Math.min(12, Math.max(0, best.want[d] - best.have[d])); };
@@ -2605,13 +2729,11 @@ function perBucket(e) { return Math.ceil(Math.max(num('BANK_TARGET', 24), Math.c
  */
 function nextBucket() {
   const events = readEvents();
-  const qs = readAll('Questions', 10).filter(function (r) { return r.status === 'active'; });
+  // Unchecked questions count too: the timer checks them rather than writing replacements.
+  const qs = readAll('Questions', 10).filter(function (r) { return r.status === 'active' || r.status === 'legacy'; });
   const counts = {};
   qs.forEach(function (q) { const k = q.eventId + '|' + q.topic + '|' + diffOf(q); counts[k] = (counts[k] || 0) + 1; });
-  const first = {};
-  readAll('Stats', 5).forEach(function (r) { if (Number(r.attempts) > 0) first[r.eventId] = true; });
-  const prio = {};
-  splitList(prop('PRIORITY_EVENTS', '')).forEach(function (n) { prio[norm(n)] = true; });
+  const first = priorityEvents(events);
   const all = String(prop('TOPUP_ALL', 'true')).toLowerCase() !== 'false';
   // RCE needs easy and medium most, so those come first for every test; hard (NLC) questions follow.
   const hardLast = String(prop('FILL_HARD_LAST', 'true')).toLowerCase() !== 'false';
@@ -2620,7 +2742,7 @@ function nextBucket() {
   events.forEach(function (e) {
     const grow = readGrow(e.id, allProps);
     const per = perBucket(e);
-    const baseRank = first[e.id] || prio[norm(e.name)] ? 0 : 1;
+    const baseRank = first[e.id] ? 0 : 1;
     e.topics.forEach(function (t) {
       const want = {}, have = {};
       ['easy', 'medium', 'hard'].forEach(function (d) {
