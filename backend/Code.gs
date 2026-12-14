@@ -1,5 +1,5 @@
 /**
- * SBHS FBLA Prep — backend (Google Apps Script), v4.3
+ * SBHS FBLA Prep — backend (Google Apps Script), v4.6
  *
  * Paste this into the Apps Script project attached to the "FBLA Prep Data" Google Sheet,
  * save, then run setup() once. Full steps are in SETUP.md.
@@ -31,6 +31,13 @@
  *  QUESTION_CHECKS       default 2: how many separate AI checks a question must pass to count as checked. Each check
  *                        answers the question without seeing the key; any disagreement or flaw throws it out. Checks run
  *                        only on the timer, never while a member waits, so starting a test never needs AI credits.
+ *  CHECK_BATCH           default 25 questions per check call (fewer calls, less repeated instructions).
+ *  BUILD_MODE            set by startBuildMode / stopBuildMode. While on, the timer writes twice as many questions
+ *                        (BUILD_MULTIPLIER, default 2), checks every question 3 times with more thinking, re-checks
+ *                        questions already in use with the strongest model, and uses the whole day's free AI
+ *                        limits. It steps aside for an hour whenever a member practices.
+ *  CHECK_ON_GEMINI       default true: when GEMINI_API_KEY is set, the second check goes to Gemini, which has its own
+ *                        free limits and is a fully independent model.
  *  GROW_MAX              default 4: banks grow as members use them up, to at most this many times BANK_TARGET.
  *  GROW_WHEN_LEFT        default 6: a topic grows once a member has fewer than this many unseen questions left at a difficulty.
  *  TOPUP_ALL             default true: the timer fills every event on its own. "false" fills only practiced and priority events.
@@ -48,12 +55,12 @@
  *  AI_MIN_GAP_MS        default 6000. Minimum time between AI calls, to stay under the free per-minute limit.
  */
 
-const VERSION = 'v4.3';
+const VERSION = 'v4.6';
 const DEFAULT_MODEL = 'gemini-flash-latest';
 
 const TABS = {
   Events:    ['id', 'name', 'category', 'topics', 'active', 'updated', 'guide', 'note'],
-  Questions: ['id', 'eventId', 'topic', 'difficulty', 'stem', 'choices', 'answer', 'explanation', 'flags', 'status', 'created', 'source'],
+  Questions: ['id', 'eventId', 'topic', 'difficulty', 'stem', 'choices', 'answer', 'explanation', 'flags', 'status', 'created', 'source', 'objective'],
   Stats:     ['email', 'eventId', 'topic', 'attempts', 'correct', 'seen', 'updated', 'missed'],
   Sessions:  ['id', 'email', 'eventId', 'eventName', 'mode', 'total', 'correct', 'pct', 'seconds', 'started', 'submitted', 'detail', 'level'],
   Users:     ['email', 'name', 'firstSeen', 'lastSeen', 'sessions'],
@@ -69,12 +76,12 @@ const TABS = {
  * RCE: fundamentals. SLC: applied. NLC: the hardest, national-level questions.
  */
 const LEVELS = {
-  rce: { label: 'RCE', mix: { easy: 0.55, medium: 0.45 } },
+  rce: { label: 'RCE', mix: { easy: 0.35, medium: 0.5, hard: 0.15 } },
   slc: { label: 'SLC', mix: { easy: 0.15, medium: 0.6, hard: 0.25 } },
   nlc: { label: 'NLC', mix: { medium: 0.3, hard: 0.7 } },
 };
 const DIFFICULTY_GUIDE = {
-  easy: 'Regional (RCE) level: foundational questions on definitions, key terms, and one-step ideas that a well-prepared first-time competitor should get right.',
+  easy: 'Regional (RCE) level: the real regional test is not a vocabulary quiz. Test the exact terms and concepts named in the objectives, often inside a one- or two-sentence situation, with wrong choices that are closely related terms a student could mix up. Nothing a student could answer by common sense alone.',
   medium: 'State (SLC) level: applied questions, such as short business scenarios, comparing similar concepts, and one- or two-step calculations.',
   hard: 'National (NLC) level: the hardest questions, such as multi-step scenarios and calculations, subtle differences between very plausible choices, and specific terms, laws, and standards from the objectives.',
 };
@@ -111,7 +118,9 @@ function doPost(e) {
   }
 }
 
+const MEMBER_ACTIONS = { start: 1, submit: 1, notes: 1, practicePrompt: 1, slidesText: 1, transcribe: 1, judgeQuestions: 1, judgePresentation: 1, roleplayScenario: 1, roleplayInterject: 1 };
 function route(action, b, user) {
+  if (MEMBER_ACTIONS[action]) markActive();
   switch (action) {
     case 'dashboard': return dashboard(user);
     case 'start': return startSession(user, String(b.eventId || ''), String(b.mode || 'drill'), b.topic ? String(b.topic) : '', levelOf(b.level));
@@ -166,6 +175,44 @@ function prop(key, fallback) {
 function num(key, fallback) {
   const n = Number(prop(key, ''));
   return isFinite(n) && n > 0 ? n : fallback;
+}
+/** Settings read inside loops over every question, read once per run. */
+const CFG_MEMO = {};
+function resetCfg() { Object.keys(CFG_MEMO).forEach(function (k) { delete CFG_MEMO[k]; }); }
+function cfg(key, fallback) {
+  if (!(key in CFG_MEMO)) CFG_MEMO[key] = prop(key, null);
+  const v = CFG_MEMO[key];
+  return v === null || v === '' ? fallback : v;
+}
+
+/* ---------- Build mode: while members are away, write lots of questions and check everything thoroughly ---------- */
+function buildOn() { return String(cfg('BUILD_MODE', '')).toLowerCase() === 'true'; }
+/** True for an hour after any member practices; build mode then stays inside the normal daily budget. */
+function membersActive() { return !!CacheService.getScriptCache().get('member_active'); }
+function markActive() { try { CacheService.getScriptCache().put('member_active', '1', 3600); } catch (_) { /* never blocks a member */ } }
+function ensureTimer() {
+  if (!ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'topUpBanks'; })) {
+    ScriptApp.newTrigger('topUpBanks').timeBased().everyMinutes(10).create();
+    return true;
+  }
+  return false;
+}
+/** Editor function: run when members won't be practicing for a while. */
+function startBuildMode() {
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('BUILD_MODE', 'true');
+  CFG_MEMO.BUILD_MODE = 'true';
+  if (String(props.getProperty('QUESTION_CHECKS') || '').trim() === '0') {
+    props.deleteProperty('QUESTION_CHECKS');
+    console.log('Question checks were turned off (QUESTION_CHECKS = 0). Turned them back on.');
+  }
+  if (ensureTimer()) console.log('The question timer wasn’t running. Turned it back on.');
+  console.log('Build mode is on. Every 10 minutes the timer writes more questions (up to ' + num('BUILD_MULTIPLIER', 2) + 'x the usual bank), checks each new or unchecked question ' + checkCount() + ' times, and re-checks questions already in use with the strongest model, using the whole day’s free AI limits. Whenever a member practices, it steps aside for an hour so they have credits. Run stopBuildMode when members are back.');
+}
+function stopBuildMode() {
+  PropertiesService.getScriptProperties().deleteProperty('BUILD_MODE');
+  CFG_MEMO.BUILD_MODE = '';
+  console.log('Build mode is off. The timer is back to its normal daily budget, and questions stay as checked as they are.');
 }
 function list(key, fallback) {
   return String(prop(key, fallback)).split(',').map(function (s) { return s.trim().toLowerCase(); }).filter(String);
@@ -272,13 +319,12 @@ function touchUser(user) {
   const key = 'seen_' + Utilities.base64EncodeWebSafe(user.email).slice(0, 200);
   if (cache.get(key)) return;
   withLock(function () {
-    const rows = readAll('Users');
-    const ex = rows.filter(function (r) { return r.email === user.email; })[0];
+    const ex = readRows('Users', rowsWhere('Users', 'email', user.email))[0];
     const now = nowIso();
     if (ex) writeRow('Users', ex._row, { email: user.email, name: user.name, firstSeen: ex.firstSeen, lastSeen: now, sessions: Number(ex.sessions) || 0 });
     else appendRows('Users', [{ email: user.email, name: user.name, firstSeen: now, lastSeen: now, sessions: 0 }]);
   });
-  cache.put(key, '1', 3600);
+  cache.put(key, '1', 21600);
 }
 
 /* ====================== Sheet helpers ====================== */
@@ -333,9 +379,165 @@ function toCells(name, obj) {
   });
 }
 function appendRows(name, objs) {
-  if (!objs.length) return;
+  if (!objs.length) return 0;
   const sh = sheet(name);
-  sh.getRange(sh.getLastRow() + 1, 1, objs.length, TABS[name].length).setValues(objs.map(function (o) { return toCells(name, o); }));
+  const first = sh.getLastRow() + 1;
+  sh.getRange(first, 1, objs.length, TABS[name].length).setValues(objs.map(function (o) { return toCells(name, o); }));
+  return first;
+}
+/** Row numbers whose column equals a value, reading only that column. */
+function rowsWhere(name, col, value) {
+  const vals = readColumn(name, col);
+  const out = [];
+  for (let i = 0; i < vals.length; i++) if (String(vals[i]) === value) out.push(i + 2);
+  return out;
+}
+/** Reads only these rows, as objects. Neighbouring rows are read in one go. */
+function readRows(name, rows, upTo) {
+  if (!rows.length) return [];
+  const sh = sheet(name);
+  const cols = TABS[name].slice(0, upTo || TABS[name].length);
+  const want = {};
+  rows.forEach(function (r) { want[r] = true; });
+  const sorted = rows.slice().sort(function (a, b) { return a - b; });
+  const out = [];
+  let i = 0;
+  while (i < sorted.length) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] - sorted[j] <= 8) j++;
+    const start = sorted[i], count = sorted[j] - sorted[i] + 1;
+    const vals = sh.getRange(start, 1, count, cols.length).getValues();
+    vals.forEach(function (v, k) {
+      if (!want[start + k]) return;
+      const o = { _row: start + k };
+      cols.forEach(function (c, ci) { o[c] = v[ci] instanceof Date ? v[ci].toISOString() : v[ci]; });
+      out.push(o);
+    });
+    i = j + 1;
+  }
+  return out;
+}
+
+/* ====================== Fast reads ======================
+ * The sheets are the record. What members read on every click is also kept in Apps Script's cache (up to 6
+ * hours), so a click doesn't read 20,000 questions. Every write updates or drops the cached copy, and anything
+ * missing from the cache is simply read from the sheet. */
+const CACHE_SECONDS = 21600;
+/** Stores a value of any size: JSON, gzipped, split into pieces under the 100 KB limit. */
+function cacheSetBig(key, value) {
+  try {
+    const packed = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(value), 'application/json')).getBytes());
+    const size = 95000;
+    const n = Math.max(1, Math.ceil(packed.length / size));
+    const parts = {};
+    for (let i = 0; i < n; i++) parts[key + '#' + i] = packed.slice(i * size, (i + 1) * size);
+    parts[key] = String(n);
+    CacheService.getScriptCache().putAll(parts, CACHE_SECONDS);
+  } catch (err) { console.warn('Cache write skipped (' + key + '): ' + err.message); }
+}
+function cacheGetBig(key) {
+  try {
+    const cache = CacheService.getScriptCache();
+    const n = Number(cache.get(key));
+    if (!n) return null;
+    const keys = [];
+    for (let i = 0; i < n; i++) keys.push(key + '#' + i);
+    const got = cache.getAll(keys);
+    let packed = '';
+    for (let i = 0; i < n; i++) { if (got[keys[i]] == null) return null; packed += got[keys[i]]; }
+    return JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(packed), 'application/x-gzip')).getDataAsString());
+  } catch (_) { return null; }
+}
+function cacheDrop(keys) { try { CacheService.getScriptCache().removeAll(keys); } catch (_) { /* fine */ } }
+function userKey(email) { return Utilities.base64EncodeWebSafe(email).slice(0, 200); }
+
+/* ---------- One test's questions ---------- */
+function usableStatus(st) { return st !== 'retired' && st !== 'deleted'; }
+function packQ(q) { return [q.id, q.topic, q.difficulty, q.stem, q.choices, q.answer, q.explanation, q.flags, q.status, q._row]; }
+function unpackQ(a, eventId) {
+  return { id: a[0], eventId: eventId, topic: a[1], difficulty: a[2], stem: a[3], choices: a[4], answer: a[5], explanation: a[6], flags: a[7], status: a[8], _row: a[9] };
+}
+function putEventQuestions(eventId, qs) {
+  cacheSetBig('qs:' + eventId, qs.map(packQ));
+  const n = {};
+  qs.forEach(function (q) { if (q.status === 'active' || q.status === 'legacy') n[q.topic] = (n[q.topic] || 0) + 1; });
+  try { CacheService.getScriptCache().put('qn:' + eventId, JSON.stringify(n), CACHE_SECONDS); } catch (_) { /* fine */ }
+}
+/** A test's usable questions (checked, unchecked, hidden; not retired), from the cache when it has them. */
+function eventQuestions(eventId) {
+  const hit = cacheGetBig('qs:' + eventId);
+  if (hit) return hit.map(function (a) { return unpackQ(a, eventId); });
+  const qs = readAll('Questions').filter(function (r) { return r.id && r.eventId === eventId && usableStatus(r.status); }).map(qFromRow);
+  putEventQuestions(eventId, qs);
+  return qs;
+}
+/** Timer: fills the cache for every test that isn't cached, with one read of the sheet. */
+function warmQuestionCache() {
+  const ids = readEvents().map(function (e) { return e.id; });
+  const heads = CacheService.getScriptCache().getAll(ids.map(function (id) { return 'qs:' + id; }));
+  const missing = ids.filter(function (id) { return !heads['qs:' + id]; });
+  if (!missing.length) return 0;
+  const want = {};
+  missing.forEach(function (id) { want[id] = []; });
+  readAll('Questions').forEach(function (r) { if (r.id && want[r.eventId] && usableStatus(r.status)) want[r.eventId].push(qFromRow(r)); });
+  missing.forEach(function (id) { putEventQuestions(id, want[id]); });
+  return missing.length;
+}
+/** After new questions are saved: add them to their tests' cached lists. */
+function questionsAdded(rows, firstRow) {
+  const byEvent = {};
+  rows.forEach(function (r, i) { (byEvent[r.eventId] = byEvent[r.eventId] || []).push(qFromRow(Object.assign({}, r, { _row: firstRow + i }))); });
+  Object.keys(byEvent).forEach(function (id) {
+    const hit = cacheGetBig('qs:' + id);
+    if (!hit) return; // the timer or the next reader caches it
+    const qs = hit.map(function (a) { return unpackQ(a, id); }).concat(byEvent[id].filter(function (q) { return usableStatus(q.status); }));
+    putEventQuestions(id, qs);
+  });
+}
+/**
+ * After rows change: apply the changes to the cached lists of these tests. A row that becomes usable but isn't in
+ * the cached list (a repaired question) drops that test's cache instead, so it's read fresh.
+ */
+function questionsChanged(eventIds, changes) {
+  eventIds.forEach(function (id) {
+    const hit = cacheGetBig('qs:' + id);
+    if (!hit) return;
+    const qs = hit.map(function (a) { return unpackQ(a, id); });
+    const byRow = {};
+    qs.forEach(function (q) { byRow[q._row] = q; });
+    let stale = false;
+    Object.keys(changes).forEach(function (row) {
+      const c = changes[row], q = byRow[row];
+      if (!q) { if (c.status && usableStatus(c.status) && (c.eventId === id || eventIds.length === 1)) stale = true; return; }
+      if (c.status !== undefined) q.status = c.status;
+      if (c.choices !== undefined) q.choices = typeof c.choices === 'string' ? jsonArr(c.choices).map(String) : c.choices;
+      if (c.answer !== undefined) q.answer = Number(c.answer);
+      if (c.flags !== undefined) q.flags = Number(c.flags) || 0;
+    });
+    if (stale) { cacheDrop(['qs:' + id, 'qn:' + id]); return; }
+    putEventQuestions(id, qs.filter(function (q) { return usableStatus(q.status); }));
+  });
+}
+/** Question counts per topic for every test, for the dashboard, without reading questions. */
+function questionCounts(ids) {
+  const cache = CacheService.getScriptCache();
+  const got = cache.getAll(ids.map(function (id) { return 'qn:' + id; }));
+  const out = {};
+  const missing = [];
+  ids.forEach(function (id) { const v = got['qn:' + id]; if (v) { try { out[id] = JSON.parse(v); return; } catch (_) { /* reread */ } } missing.push(id); });
+  if (missing.length) {
+    const ev = readColumn('Questions', 'eventId'), tp = readColumn('Questions', 'topic'), st = readColumn('Questions', 'status');
+    const fresh = {};
+    missing.forEach(function (id) { fresh[id] = {}; });
+    for (let i = 0; i < ev.length; i++) {
+      const f = fresh[ev[i]];
+      if (f && (st[i] === 'active' || st[i] === 'legacy')) f[tp[i]] = (f[tp[i]] || 0) + 1;
+    }
+    const put = {};
+    missing.forEach(function (id) { out[id] = fresh[id]; put['qn:' + id] = JSON.stringify(fresh[id]); });
+    try { cache.putAll(put, CACHE_SECONDS); } catch (_) { /* fine */ }
+  }
+  return out;
 }
 function writeRow(name, row, obj) {
   sheet(name).getRange(row, 1, 1, TABS[name].length).setValues([toCells(name, obj)]);
@@ -386,6 +588,7 @@ function qFromRow(r) {
     id: String(r.id), eventId: String(r.eventId), topic: String(r.topic), difficulty: String(r.difficulty || ''),
     stem: String(r.stem), choices: jsonArr(r.choices).map(String), answer: Number(r.answer),
     explanation: String(r.explanation || ''), flags: Number(r.flags) || 0, status: String(r.status || 'active'), _row: r._row,
+    objective: String(r.objective || ''),
   };
 }
 function readQuestions(eventId) {
@@ -394,12 +597,12 @@ function readQuestions(eventId) {
   }).map(qFromRow);
 }
 function eventSummaries(events) {
-  const qs = readAll('Questions', 10).filter(function (r) { return r.status === 'active' || r.status === 'legacy'; });
+  const counts = questionCounts(events.map(function (e) { return e.id; }));
   return events.map(function (e) {
     const bankByTopic = {};
     let bank = 0;
     e.topics.forEach(function (t) {
-      const n = qs.filter(function (q) { return q.eventId === e.id && q.topic === t.name; }).length;
+      const n = (counts[e.id] && counts[e.id][t.name]) || 0;
       bankByTopic[t.name] = n;
       bank += n;
     });
@@ -411,13 +614,24 @@ function eventSummaries(events) {
 
 function dashboard(user) {
   touchUser(user);
-  const statRows = readAll('Stats').filter(function (r) { return r.email === user.email; });
+  const key = 'dash:' + userKey(user.email);
+  let mine = cacheGetBig(key);
+  if (!mine) { mine = memberProgress(user.email); cacheSetBig(key, mine); }
+  return {
+    me: { email: user.email, name: user.name, picture: user.picture, admin: user.admin, staff: user.staff },
+    events: eventSummaries(readEvents()),
+    mastery: mine.mastery, missed: mine.missed, bests: mine.bests, recent: mine.recent,
+  };
+}
+/** A member's progress for the dashboard: mastery, mistakes to review, best full tests, recent sessions. */
+function memberProgress(email) {
+  const statRows = readRows('Stats', rowsWhere('Stats', 'email', email));
   const mastery = statRows.map(function (r) {
     return { eventId: String(r.eventId), topic: String(r.topic), attempts: Number(r.attempts) || 0, correct: Number(r.correct) || 0 };
   });
   const missed = {};
   statRows.forEach(function (r) { missed[r.eventId] = (missed[r.eventId] || 0) + jsonArr(r.missed).length; });
-  const rows = sessionRowsFor(user.email);
+  const rows = sessionRowsFor(email);
   const bests = {};
   rows.forEach(function (r) {
     if (r.mode !== 'full') return;
@@ -428,8 +642,6 @@ function dashboard(user) {
     if (String(r.submitted) > b.lastAt) { b.lastAt = String(r.submitted); b.last = Number(r.pct) || 0; }
   });
   return {
-    me: { email: user.email, name: user.name, picture: user.picture, admin: user.admin, staff: user.staff },
-    events: eventSummaries(readEvents()),
     mastery: mastery,
     missed: Object.keys(missed).map(function (k) { return { eventId: k, count: missed[k] }; }).filter(function (m) { return m.count > 0; }),
     bests: Object.keys(bests).map(function (k) { return bests[k]; }),
@@ -447,10 +659,17 @@ function sessionSummary(r) {
     total: Number(r.total) || 0, correct: Number(r.correct) || 0, pct: Number(r.pct) || 0, submitted: String(r.submitted) };
 }
 
+/** One member's stat rows for one test, reading only two narrow columns plus those rows. */
+function statRowsFor(email, eventId) {
+  const emails = readColumn('Stats', 'email');
+  const events = readColumn('Stats', 'eventId');
+  const rows = [];
+  for (let i = 0; i < emails.length; i++) if (emails[i] === email && events[i] === eventId) rows.push(i + 2);
+  return readRows('Stats', rows);
+}
 function readStats(email, eventId) {
   const out = {};
-  readAll('Stats').forEach(function (r) {
-    if (r.email !== email || r.eventId !== eventId) return;
+  statRowsFor(email, eventId).forEach(function (r) {
     const seen = {};
     jsonArr(r.seen).forEach(function (id, i) { seen[id] = i + 1; }); // 1 = seen longest ago
     out[r.topic] = { attempts: Number(r.attempts) || 0, correct: Number(r.correct) || 0, seen: seen, missed: jsonArr(r.missed) };
@@ -495,7 +714,7 @@ function startSession(user, eventId, mode, topic, level) {
   if (!ev.topics.length) throw fail('not_ready', 'This event isn’t set up yet. Ask an officer to load its topics.');
   if (topic && !ev.topics.some(function (t) { return t.name === topic; })) throw fail('not_found', 'That topic isn’t part of this event.');
 
-  const allQs = readQuestions(ev.id);
+  const allQs = eventQuestions(ev.id);
   let bank = allQs.filter(function (q) { return q.status === 'active'; }); // checked questions
   const legacy = allQs.filter(function (q) { return q.status === 'legacy'; }); // old ones, only to fill gaps
   const stats = readStats(user.email, ev.id);
@@ -561,10 +780,12 @@ function startSession(user, eventId, mode, topic, level) {
 
   const sessionId = 's' + Utilities.getUuid().replace(/-/g, '').slice(0, 14);
   const timeLimit = mode === 'full' ? Math.round((num('FULL_TEST_MINUTES', 50) * 60 * chosen.length) / num('FULL_TEST_SIZE', 100)) : null;
-  CacheService.getScriptCache().put('sess_' + sessionId, JSON.stringify({
+  // The session keeps its own questions, so grading it never reads the question sheet.
+  cacheSetBig('sess:' + sessionId, {
     email: user.email, eventId: ev.id, eventName: ev.name, mode: mode, level: level,
     qids: chosen.map(function (q) { return q.id; }), started: nowIso(),
-  }), 21600);
+    qs: chosen.map(packQ),
+  });
 
   return {
     sessionId: sessionId, mode: mode, level: level, eventId: ev.id, eventName: ev.name, timeLimit: timeLimit, generated: generated,
@@ -638,17 +859,18 @@ function noteDemand(ev, bank, stats, mix, topicNames, used) {
 
 function submitSession(user, sessionId, answers, seconds) {
   const cache = CacheService.getScriptCache();
-  const raw = cache.get('sess_' + sessionId);
-  if (!raw) {
-    const prior = readAll('Sessions').filter(function (r) { return r.id === sessionId && r.email === user.email; })[0];
+  let s = cacheGetBig('sess:' + sessionId);
+  if (!s) { const raw = cache.get('sess_' + sessionId); if (raw) s = JSON.parse(raw); } // started before v4.6
+  if (!s) {
+    const prior = readRows('Sessions', rowsWhere('Sessions', 'id', sessionId)).filter(function (r) { return r.email === user.email; })[0];
     if (prior) return buildResults(prior);
     throw fail('expired', 'This practice session expired. Start a new one.');
   }
-  const s = JSON.parse(raw);
   if (s.email !== user.email) throw fail('forbidden', 'This practice session belongs to someone else.');
 
   const byId = {};
-  readQuestions(s.eventId).forEach(function (q) { byId[q.id] = q; });
+  if (s.qs) s.qs.forEach(function (a) { const q = unpackQ(a, s.eventId); byId[q.id] = q; });
+  else eventQuestions(s.eventId).forEach(function (q) { byId[q.id] = q; });
   const detail = s.qids.filter(function (id) { return byId[id]; }).map(function (id) {
     const c = answers[id];
     return { q: id, c: typeof c === 'number' && c >= 0 && c <= 3 ? c : null };
@@ -675,10 +897,10 @@ function submitSession(user, sessionId, answers, seconds) {
   };
 
   withLock(function () {
-    const stats = readAll('Stats');
+    const stats = statRowsFor(user.email, s.eventId);
     Object.keys(perTopic).forEach(function (topic) {
       const t = perTopic[topic];
-      const ex = stats.filter(function (r) { return r.email === user.email && r.eventId === s.eventId && r.topic === topic; })[0];
+      const ex = stats.filter(function (r) { return r.topic === topic; })[0];
       const seen = jsonArr(ex && ex.seen).filter(function (id) { return t.ids.indexOf(id) < 0; }).concat(t.ids).slice(-300);
       // Wrong answers go on the review list; a later right answer takes them off.
       const missed = jsonArr(ex && ex.missed).filter(function (id) { return t.right.indexOf(id) < 0 && t.wrong.indexOf(id) < 0; }).concat(t.wrong).slice(-200);
@@ -691,16 +913,28 @@ function submitSession(user, sessionId, answers, seconds) {
       if (ex) writeRow('Stats', ex._row, obj); else appendRows('Stats', [obj]);
     });
     appendRows('Sessions', [row]);
-    const u = readAll('Users').filter(function (r) { return r.email === user.email; })[0];
+    const u = readRows('Users', rowsWhere('Users', 'email', user.email))[0];
     if (u) writeRow('Users', u._row, { email: u.email, name: user.name, firstSeen: u.firstSeen, lastSeen: nowIso(), sessions: (Number(u.sessions) || 0) + 1 });
   });
   cache.remove('sess_' + sessionId);
-  return buildResults(row);
+  cacheDrop(['sess:' + sessionId, 'dash:' + userKey(user.email)]);
+  return buildResults(row, byId);
 }
 
-function buildResults(row) {
-  const byId = {};
-  readAll('Questions').forEach(function (r) { if (r.eventId === row.eventId) byId[r.id] = qFromRow(r); });
+/** Results for a session. byId: the session's questions when they're at hand; otherwise the test's cached ones. */
+function buildResults(row, byId) {
+  if (!byId) {
+    byId = {};
+    eventQuestions(row.eventId).forEach(function (q) { byId[q.id] = q; });
+    // A question retired since then isn't cached: read just those rows.
+    const missing = jsonArr(row.detail).map(function (d) { return d.q; }).filter(function (id) { return !byId[id]; });
+    if (missing.length) {
+      const ids = readColumn('Questions', 'id');
+      const rows = [];
+      ids.forEach(function (id, i) { if (missing.indexOf(String(id)) >= 0) rows.push(i + 2); });
+      readRows('Questions', rows).forEach(function (r) { byId[r.id] = qFromRow(r); });
+    }
+  }
   const ev = readEvents(true).filter(function (e) { return e.id === row.eventId; })[0];
   const review = jsonArr(row.detail).filter(function (d) { return byId[d.q]; }).map(function (d) {
     const q = byId[d.q];
@@ -721,16 +955,16 @@ function buildResults(row) {
 }
 
 function sessionResults(user, sessionId) {
-  const row = readAll('Sessions').filter(function (r) { return r.id === sessionId && (r.email === user.email || user.admin); })[0];
+  const row = readRows('Sessions', rowsWhere('Sessions', 'id', sessionId)).filter(function (r) { return r.email === user.email || user.admin; })[0];
   if (!row) throw fail('not_found', 'Those results aren’t available.');
   return buildResults(row);
 }
 
 function flagQuestion(user, questionId, reason) {
   return withLock(function () {
-    const flags = readAll('Flags');
-    if (flags.some(function (f) { return f.questionId === questionId && f.email === user.email; })) return { hidden: false };
-    const r = readAll('Questions').filter(function (x) { return x.id === questionId; })[0];
+    const flags = readRows('Flags', rowsWhere('Flags', 'questionId', questionId));
+    if (flags.some(function (f) { return f.email === user.email; })) return { hidden: false };
+    const r = readRows('Questions', rowsWhere('Questions', 'id', questionId))[0];
     if (!r) throw fail('not_found', 'That question no longer exists.');
     const q = qFromRow(r);
     const count = q.flags + 1;
@@ -738,6 +972,9 @@ function flagQuestion(user, questionId, reason) {
     r.flags = count;
     if (hidden) r.status = 'hidden';
     writeRow('Questions', r._row, r);
+    const ch = {};
+    ch[r._row] = { status: r.status, flags: count, eventId: r.eventId };
+    questionsChanged([String(r.eventId)], ch);
     appendRows('Flags', [{ time: nowIso(), email: user.email, questionId: questionId, reason: reason || 'No reason given' }]);
     return { hidden: hidden };
   });
@@ -797,6 +1034,7 @@ function aiCall(input, schema, temperature, opts) {
   });
   if (!aiProviders().length) throw fail('ai', 'The AI isn’t connected yet. Add GROQ_API_KEY (or GEMINI_API_KEY) in Script properties.');
   if (!chain.length) throw fail('ai_limit', 'Today’s free AI limits are used up. Questions already written still work.');
+  if (opts.prefer && chain.indexOf(opts.prefer) > 0) { chain.splice(chain.indexOf(opts.prefer), 1); chain.unshift(opts.prefer); }
   const text = typeof input === 'string' ? input : (input || []).map(function (x) { return x.text || ''; }).join('\n');
   let busy = null, spent = null, other = null;
   for (let i = 0; i < chain.length; i++) {
@@ -926,9 +1164,12 @@ function openAiCompatCall(provider, text, schema, temperature, opts) {
   cfg.opts = opts;
   let models = cfg.models.filter(function (m, i, a) { return m && m !== 'none' && a.indexOf(m) === i; });
   // opts.avoid: models to use only if nothing else is left (so a question's check isn't done by the model that wrote it).
+  // When every model is in the list, the earliest-listed goes first (a writer solving blind beats a repeat checker).
   if (opts.avoid && opts.avoid.length) {
     const fresh = models.filter(function (m) { return opts.avoid.indexOf(m) < 0; });
-    if (fresh.length) models = fresh.concat(models.filter(function (m) { return opts.avoid.indexOf(m) >= 0; }));
+    const used = models.filter(function (m) { return opts.avoid.indexOf(m) >= 0; })
+      .sort(function (a, b) { return opts.avoid.indexOf(a) - opts.avoid.indexOf(b); });
+    models = fresh.concat(used);
   }
   if (!models.length) {
     if (provider === 'groq') throw fail('ai_limit', allSpentMessage());
@@ -1244,17 +1485,23 @@ function generateQuestions(ev, topicName, count, difficulty, label, mix) {
   const topic = ev.topics.filter(function (t) { return t.name === topicName; })[0] || { name: topicName, weight: 0, objectives: '' };
   const existing = readQuestions(ev.id).filter(function (q) { return q.topic === topicName; });
   // The newest 20 plus 20 older ones picked at random, so a big bank doesn't drift back to the same questions.
-  const older = shuffled(existing.slice(0, -20)).slice(0, 20);
-  const avoid = older.concat(existing.slice(-20)).map(function (q) { return '- ' + q.stem.slice(0, 80); }).join('\n');
+  const older = shuffled(existing.slice(0, -15)).slice(0, 15);
+  const avoid = older.concat(existing.slice(-15)).map(function (q) { return '- ' + q.stem.slice(0, 70); }).join('\n');
   // mix asks for several difficulties in one call, like { easy: 8, medium: 8 }, which saves calls.
   const mixKeys = mix ? Object.keys(mix).filter(function (k) { return mix[k] > 0; }) : null;
   const n = mixKeys ? Math.min(24, mixKeys.reduce(function (t, k) { return t + mix[k]; }, 0)) : Math.max(1, Math.min(20, Math.round(count)));
 
+  // Each question targets one official objective, starting with the ones that have the fewest questions.
+  const objs = objectiveList(topic);
+  const targets = objs.length ? neediestObjectives(objs, existing, mixKeys ? null : difficulty, n) : [];
   const prompt = [
     'You write practice questions for the FBLA (Future Business Leaders of America) high school competitive event "' + ev.name + '" for the 2026–27 school year.',
     'Write ' + n + ' multiple-choice questions for this topic on the event’s objective test: "' + topic.name + '".',
-    topic.objectives ? 'What this topic covers: ' + topic.objectives : '',
-    'Match the style of FBLA objective tests: clear, professional, and at a high school level. Mix definitions, short real-world scenarios, and calculations where they fit the topic.',
+    targets.length
+      ? 'The official 2026–27 objectives to test, numbered. Spread the questions across them as evenly as you can, test each one directly (not a loosely related idea), and set "objective" to the number it tests:\n' + targets.map(function (o, i) { return (i + 1) + '. ' + o; }).join('\n')
+      : topic.objectives ? 'What this topic covers: ' + topic.objectives : '',
+    'Stay inside what these objectives cover: no questions on other topics, even related ones.',
+    'Match how real FBLA objective tests are written: professional and precise, most questions describing a short business situation and asking which term, principle, or action applies, plus calculations where they fit. Wrong choices are related terms from the same topic, so the student has to know the difference.',
     mixKeys ? 'Write exactly ' + mixKeys.map(function (k) { return mix[k] + ' ' + k; }).join(' and ') + ' questions, and label each one\'s "difficulty". ' + mixKeys.map(function (k) { return k + ' = ' + DIFFICULTY_GUIDE[k]; }).join(' ')
       : difficulty ? 'Difficulty for every question in this set: ' + DIFFICULTY_GUIDE[difficulty] : 'Mix easy, medium, and hard questions.',
     'Rules:',
@@ -1279,13 +1526,14 @@ function generateQuestions(ev, topicName, count, difficulty, label, mix) {
         answer: { type: 'INTEGER' },
         explanation: { type: 'STRING' },
         difficulty: { type: 'STRING', enum: ['easy', 'medium', 'hard'] },
+        objective: { type: 'INTEGER' },
       },
-      required: ['stem', 'choices', 'answer', 'explanation', 'difficulty'],
+      required: ['stem', 'choices', 'answer', 'explanation', 'difficulty', 'objective'],
     },
   };
 
   const job = label || 'Writing questions';
-  const out = aiCall(prompt, schema, 0.8, { heavy: difficulty === 'hard', label: job, maxTokens: 6000 });
+  const out = aiCall(prompt, schema, 0.8, { heavy: difficulty === 'hard', effort: buildOn() ? (difficulty === 'hard' ? 'high' : 'medium') : undefined, label: job, maxTokens: 6000 });
   const writer = AI_LAST.model;
   const items = Array.isArray(out) ? out : (out && Array.isArray(out.questions) ? out.questions : []);
   const seen = {};
@@ -1308,6 +1556,7 @@ function generateQuestions(ev, topicName, count, difficulty, label, mix) {
     seen[k] = true;
     known.push(words);
     cand.push({
+      objective: targets.length ? String(targets[Math.max(0, Math.min(targets.length - 1, (Number(it.objective) || 1) - 1))] || '').slice(0, 300) : '',
       stem: stem, choices: choices, answer: answer,
       difficulty: difficulty || (mixKeys ? (mixKeys.indexOf(it.difficulty) >= 0 ? it.difficulty : mixKeys[0]) : (['easy', 'medium', 'hard'].indexOf(it.difficulty) >= 0 ? it.difficulty : 'medium')),
       explanation: String(it.explanation || '').trim().slice(0, 900),
@@ -1339,9 +1588,9 @@ function generateQuestions(ev, topicName, count, difficulty, label, mix) {
     // The AI ran out partway: keep these as unchecked so the timer checks them later instead of writing them again.
     const waiting = cand.map(function (c) {
       return { id: 'q' + Utilities.getUuid().replace(/-/g, '').slice(0, 12), eventId: ev.id, topic: topic.name, difficulty: c.difficulty, stem: c.stem,
-        choices: JSON.stringify(c.choices), answer: c.answer, explanation: c.explanation, flags: 0, status: 'legacy', created: nowIso(), source: 'unchecked: ' + (writer || '?') };
+        choices: JSON.stringify(c.choices), answer: c.answer, explanation: c.explanation, objective: c.objective, flags: 0, status: 'legacy', created: nowIso(), source: 'unchecked: ' + (writer || '?') };
     });
-    if (waiting.length) withLock(function () { appendRows('Questions', waiting); });
+    if (waiting.length) withLock(function () { questionsAdded(waiting, appendRows('Questions', waiting)); });
     console.warn('Saved ' + waiting.length + ' new questions to check later (' + err.message + ').');
     throw err;
   }
@@ -1353,15 +1602,15 @@ function generateQuestions(ev, topicName, count, difficulty, label, mix) {
     return {
       id: 'q' + Utilities.getUuid().replace(/-/g, '').slice(0, 12),
       eventId: ev.id, topic: topic.name, difficulty: c.difficulty, stem: c.stem,
-      choices: JSON.stringify(c.choices), answer: c.answer, explanation: c.explanation,
+      choices: JSON.stringify(c.choices), answer: c.answer, explanation: c.explanation, objective: c.objective,
       flags: 0, status: 'active', created: nowIso(),
-      source: 'checked ' + checks + 'x: ' + [writer || '?'].concat(checkers).join(' / '),
+      source: checkedTag(checks) + [writer || '?'].concat(checkers).join(' / '),
     };
   });
   tally.kept = rows.length;
   recordChecks(tally);
   console.log(ev.name + ' / ' + topic.name + ': kept ' + tally.kept + ' of ' + tally.written + ' (' + tally.giveaway + ' gave the answer away, ' + tally.failed + ' failed a check).');
-  if (rows.length) withLock(function () { appendRows('Questions', rows); });
+  if (rows.length) withLock(function () { questionsAdded(rows, appendRows('Questions', rows)); });
   return rows;
 }
 
@@ -1370,8 +1619,16 @@ function generateQuestions(ev, topicName, count, difficulty, label, mix) {
 /** QUESTION_CHECKS (default 2; 0 turns checks off, 4 at most). */
 function checkCount() {
   const raw = String(prop('QUESTION_CHECKS', '')).trim();
-  return raw === '' || !isFinite(Number(raw)) ? 2 : Math.max(0, Math.min(4, Math.round(Number(raw))));
+  const n = raw === '' || !isFinite(Number(raw)) ? 2 : Math.max(0, Math.min(4, Math.round(Number(raw))));
+  return buildOn() ? Math.max(3, n) : n;
 }
+/** How hard the checker thinks: more in build mode, most for hard questions and re-checks. */
+function checkEffort(items, deep) {
+  if (deep) return 'high';
+  const hard = items.some(function (it) { return it.difficulty === 'hard'; });
+  return buildOn() ? (hard ? 'high' : 'medium') : (hard ? 'medium' : 'low');
+}
+function checkedTag(checks) { return 'checked ' + checks + 'x' + (buildOn() ? ' deep' : '') + ': '; }
 
 /**
  * Runs the blind checks, each on a different model when there is one (skipping the models in usedModels first).
@@ -1385,16 +1642,54 @@ function runChecks(ev, topicName, cand, usedModels, label, checks) {
   for (let k = 0; k < checks && kept.length; k++) {
     const keep = [];
     let model = '';
-    for (let st = 0; st < kept.length; st += 12) {
-      const chunk = kept.slice(st, st + 12);
-      const r = checkAnswers(ev, topicName, chunk, models, label);
+    const prefer = k === 1 && checkOnGemini() ? 'gemini' : '';
+    const strong = buildOn() && k === 0;
+    checkChunks(kept).forEach(function (chunk) {
+      const r = checkAnswers(ev, topicName, chunk, models, label, prefer, strong);
       model = model || r.model;
       chunk.forEach(function (c, i) { (r.pass[i] ? keep : failed).push(c); });
-    }
+    });
     kept = keep;
     if (model) { checkers.push(model); if (models.indexOf(model) < 0) models.push(model); }
   }
   return { kept: kept, failed: failed, checkers: checkers };
+}
+
+/** Splits questions into check calls: up to CHECK_BATCH questions, and short enough for Groq's per-minute limit. */
+function checkChunks(list) {
+  const max = buildOn() ? Math.max(5, Math.min(40, num('BUILD_CHECK_BATCH', 12))) : Math.max(5, Math.min(40, num('CHECK_BATCH', 25)));
+  const out = [];
+  let cur = [], size = 0;
+  list.forEach(function (c) {
+    const len = c.stem.length + c.choices.join('').length + 30;
+    if (cur.length && (cur.length >= max || size + len > 14000)) { out.push(cur); cur = []; size = 0; }
+    cur.push(c);
+    size += len;
+  });
+  if (cur.length) out.push(cur);
+  return out;
+}
+/** The second check goes to Gemini when it's set up and has free requests left today. */
+function checkOnGemini() {
+  return String(prop('CHECK_ON_GEMINI', 'true')).toLowerCase() !== 'false' && aiProviders().indexOf('gemini') >= 0 && !geminiSpent();
+}
+
+/** A topic's official objectives as a list (they're stored joined by "; " or by lines). */
+function objectiveList(topic) {
+  return String((topic && topic.objectives) || '').split(/\s*;\s*|\n+/).map(function (o) { return o.replace(/^[\d.\-•▪●o)\s]+(?=\S)/, '').trim(); })
+    .filter(function (o) { return o.length >= 8; }).slice(0, 60);
+}
+/** The objectives with the fewest questions at this difficulty, so every objective gets covered. */
+function neediestObjectives(objs, existing, difficulty, n) {
+  const count = {};
+  objs.forEach(function (o) { count[o] = 0; });
+  existing.forEach(function (q) {
+    if (q.status !== 'active' && q.status !== 'legacy') return;
+    if (difficulty && diffOf(q) !== difficulty) return;
+    const o = String(q.objective || '');
+    if (o && count[o] !== undefined) count[o]++;
+  });
+  return shuffled(objs).sort(function (a, b) { return count[a] - count[b]; }).slice(0, Math.min(n, objs.length));
 }
 
 /** Four distinct, non-empty choices with no "all/none of the above". */
@@ -1440,32 +1735,37 @@ function balanceChoices(ev, topicName, items, label) {
 }
 
 /**
- * One blind check: another model answers each question without the key and says whether anything is wrong with it.
- * A question passes only if that model picks the keyed answer and finds no problem.
+ * One blind check: another model answers each question without the key. The reply is one letter per question
+ * ("BDAX…", X for a flawed question), which costs a few tokens instead of a written verdict for each one.
+ * A question passes only if the checker picks the keyed answer.
  */
-function checkAnswers(ev, topicName, items, avoid, label) {
-  const LET = ['A', 'B', 'C', 'D'];
+function checkAnswers(ev, topicName, items, avoid, label, prefer, strong, deep) {
+  const LET = 'ABCD';
   const list = items.map(function (it, i) {
-    return (i + 1) + '. ' + it.stem + '\n' + it.choices.map(function (c, k) { return '   ' + LET[k] + ') ' + c; }).join('\n');
+    return (i + 1) + '. ' + it.stem + '\n' + it.choices.map(function (c, k) { return LET[k] + ') ' + c; }).join('\n');
   }).join('\n\n');
+  const topic = (ev.topics || []).filter(function (t) { return t.name === topicName; })[0];
+  const scope = objectiveList(topic).join('; ').slice(0, 2500);
   const prompt = [
-    'You are checking practice questions for the FBLA (Future Business Leaders of America) high school event "' + ev.name + '", topic "' + topicName + '", for 2026–27.',
-    'For each question, work it out yourself and give the letter of the single best answer in "answer".',
-    'Then set "ok" to false if anything is wrong with the question: no choice is correct, more than one choice could be correct, a fact or calculation in it is wrong, it is unclear or a trick question, or it depends on facts that change from year to year. Say what is wrong in "issue" in a few words. Otherwise set "ok" to true and leave "issue" empty. Set "n" to the question’s number.',
+    'Check these practice questions for the FBLA event "' + ev.name + '" (topic: ' + topicName + '). Solve each one yourself.',
+    scope ? 'The topic’s official 2026–27 objectives: ' + scope : '',
+    'Reply with "answers": one letter per question, in order, and nothing else (for example "BDAC"). Write X instead of a letter when a question has a problem: no correct choice, two defensible choices, a wrong fact or calculation, unclear wording, a fact that changes from year to year' + (scope ? ', or it tests something outside the objectives above' : '') + '.',
     list,
-  ].join('\n\n');
-  const schema = { type: 'ARRAY', items: { type: 'OBJECT', properties: { n: { type: 'INTEGER' }, answer: { type: 'STRING', enum: LET }, ok: { type: 'BOOLEAN' }, issue: { type: 'STRING' } }, required: ['n', 'answer', 'ok', 'issue'] } };
-  const out = aiCall(prompt, schema, 0.1, { avoid: avoid, effort: 'medium', label: label || 'Writing questions', maxTokens: 4000 });
+  ].filter(String).join('\n\n');
+  const schema = { type: 'OBJECT', properties: { answers: { type: 'STRING' } }, required: ['answers'] };
+  const effort = checkEffort(items, deep);
+  const out = aiCall(prompt, schema, 0, { avoid: avoid, prefer: prefer, heavy: !!strong, effort: effort, label: label || 'Writing questions', maxTokens: effort === 'high' ? 5000 : effort === 'medium' ? 3500 : 2000 });
   const model = AI_LAST.model;
-  const byN = {};
-  (Array.isArray(out) ? out : []).forEach(function (o) { if (o && o.n) byN[Number(o.n)] = o; });
-  return {
-    model: model,
-    pass: items.map(function (it, i) {
-      const v = byN[i + 1];
-      return !!v && v.ok === true && LET.indexOf(String(v.answer || '').trim().toUpperCase().slice(0, 1)) === it.answer;
-    }),
-  };
+  const raw = String((out && out.answers) || '').toUpperCase().replace(/[\s\d.,;:()\-]/g, '');
+  if (raw.length !== items.length || /[^ABCDX]/.test(raw)) {
+    // The reply didn't line up one letter per question: try each half on its own rather than guess.
+    if (items.length <= 3) throw fail('ai', 'The checker’s reply didn’t line up with the questions.');
+    const half = Math.ceil(items.length / 2);
+    const a = checkAnswers(ev, topicName, items.slice(0, half), avoid, label, prefer, strong, deep);
+    const b = checkAnswers(ev, topicName, items.slice(half), avoid, label, prefer, strong, deep);
+    return { model: a.model || b.model, pass: a.pass.concat(b.pass) };
+  }
+  return { model: model, pass: items.map(function (it, i) { return LET.indexOf(raw[i]) === it.answer; }) };
 }
 
 /** Today's totals for the Admin page: how many new questions were kept and why the rest were thrown out. */
@@ -1492,7 +1792,7 @@ function checksToday() {
  * are skipped; their unchecked ones retire instead, which saves AI credits. */
 
 /** Sets columns on many question rows at once: changes[row] = { status, source, choices, answer }. */
-function updateRows(changes) {
+function updateRows(changes, eventIds) {
   const rows = Object.keys(changes);
   if (!rows.length) return 0;
   withLock(function () {
@@ -1510,7 +1810,56 @@ function updateRows(changes) {
       range.setValues(vals);
     });
   });
+  questionsChanged(eventIds || allEventIds(), changes);
   return rows.length;
+}
+
+function allEventIds() { return readEvents(true).map(function (e) { return e.id; }); }
+
+/**
+ * Timer, one test per run: stores every official objective in full for each topic (earlier versions kept a short
+ * summary, so some objectives never got questions). Topic names and weights stay the same, so no question loses
+ * its topic.
+ */
+function refreshObjectives() {
+  let done = [];
+  try { done = JSON.parse(prop('objectives_full', '[]')) || []; } catch (_) { done = []; }
+  const ev = readEvents().filter(function (e) { return e.guide && e.topics.length && done.indexOf(e.id) < 0; })[0];
+  if (!ev) return null;
+  const finish = function () { done.push(ev.id); PropertiesService.getScriptProperties().setProperty('objectives_full', JSON.stringify(done)); };
+  let areas;
+  try { areas = readGuideAreas(ev).raw; }
+  catch (err) {
+    if (err.appCode === 'ai_busy' || err.appCode === 'ai_limit' || err.appCode === 'busy') return null; // try again later
+    finish();
+    return { name: ev.name, updated: 0, error: err.message };
+  }
+  const words = function (x) { const o = {}; norm(x).split(' ').forEach(function (w) { if (w.length > 2) o[w] = 1; }); return o; };
+  const match = function (name) {
+    let best = null, score = 0;
+    areas.forEach(function (a) {
+      if (norm(a.name) === norm(name)) { best = a; score = 2; return; }
+      const x = words(a.name), y = words(name);
+      const both = Object.keys(x).filter(function (w) { return y[w]; }).length;
+      const sc = both / Math.max(1, Object.keys(x).length + Object.keys(y).length - both);
+      if (sc > score && sc >= 0.5) { best = a; score = sc; }
+    });
+    return best;
+  };
+  let updated = 0;
+  const topics = ev.topics.map(function (t) {
+    const a = match(t.name);
+    if (a && String(a.summary || '').length > String(t.objectives || '').length) { updated++; return { name: t.name, weight: t.weight, objectives: String(a.summary).slice(0, 5000), items: t.items }; }
+    return t;
+  });
+  if (updated) {
+    withLock(function () {
+      const fresh = readEvents(true).filter(function (e) { return e.id === ev.id; })[0];
+      if (fresh) writeRow('Events', fresh._row, eventRow(fresh, { topics: JSON.stringify(cleanTopics(topics)) }));
+    });
+  }
+  finish();
+  return { name: ev.name, updated: updated };
 }
 
 /** Events a member tried to practice but found empty; the timer treats them like practiced events for two days. */
@@ -1547,8 +1896,9 @@ function nextCheckJob() {
   events.forEach(function (e) { byId[e.id] = e; });
   const first = priorityEvents(events);
   const all = String(prop('TOPUP_ALL', 'true')).toLowerCase() !== 'false';
-  const hardLast = String(prop('FILL_HARD_LAST', 'true')).toLowerCase() !== 'false';
+  const hardLast = String(prop('FILL_HARD_LAST', buildOn() ? 'false' : 'true')).toLowerCase() !== 'false';
   const rows = readAll('Questions');
+  const deepPass = buildOn();
   const checked = {};
   rows.forEach(function (r) { if (r.status === 'active') { const k = r.eventId + '|' + r.topic + '|' + diffOf(r); checked[k] = (checked[k] || 0) + 1; } });
   const groups = {};
@@ -1561,10 +1911,11 @@ function nextCheckJob() {
       const q = qFromRow(r);
       if (q.choices.length === 4 && answerStandsOut(q.choices, q.answer)) kind = 'repair';
     }
+    if (!kind && deepPass && r.status === 'active' && String(r.source || '').indexOf('checked') === 0 && String(r.source).indexOf('deep') < 0) kind = 'deep';
     if (!kind) return;
     const d = diffOf(r);
     const k = r.eventId + '|' + r.topic + '|' + d;
-    if ((checked[k] || 0) >= perBucket(e)) return; // enough checked questions here already
+    if (kind !== 'deep' && (checked[k] || 0) >= perBucket(e)) return; // enough checked questions here already
     const gk = k + '|' + kind;
     if (!groups[gk]) groups[gk] = { e: e, topic: r.topic, d: d, kind: kind, rows: [], have: checked[k] || 0 };
     groups[gk].rows.push(r);
@@ -1575,11 +1926,11 @@ function nextCheckJob() {
     g.rank = first[g.e.id] ? 0 : 1;
     if (g.rank === 1 && !all) return;
     g.tier = hardLast && g.d === 'hard' ? 1 : 0;
-    g.kindRank = g.kind === 'check' ? 0 : 1;
+    g.kindRank = g.kind === 'check' ? 0 : g.kind === 'repair' ? 1 : 2;
     g.key = [g.tier, g.rank, g.kindRank, g.have]; // lower is sooner, compared in order
     if (!best || before(g.key, best.key)) best = g;
   });
-  if (best) best.rows = shuffled(best.rows).slice(0, 12);
+  if (best) best.rows = shuffled(best.rows).slice(0, buildOn() ? Math.max(5, Math.min(40, num('BUILD_CHECK_BATCH', 12))) : Math.max(5, Math.min(40, num('CHECK_BATCH', 25))));
   return best;
 }
 
@@ -1588,9 +1939,10 @@ function before(a, b) { for (let i = 0; i < a.length; i++) { if (a[i] !== b[i]) 
 /** Checks one batch from nextCheckJob and promotes or retires each question. */
 function runCheckJob(job, label) {
   const ev = job.e;
+  if (job.kind === 'deep') return runDeepCheck(job, label);
   let cand = job.rows.map(function (r) {
     const q = qFromRow(r);
-    return { row: r._row, stem: q.stem, choices: q.choices.slice(), answer: q.answer, source: String(r.source || ''), rewritten: false };
+    return { row: r._row, stem: q.stem, choices: q.choices.slice(), answer: q.answer, difficulty: diffOf(r), source: String(r.source || ''), rewritten: false };
   });
   const tally = { written: cand.length, kept: 0, giveaway: 0, failed: 0 };
   const changes = {};
@@ -1617,16 +1969,49 @@ function runCheckJob(job, label) {
   const res = runChecks(ev, job.topic, cand, writer && writer !== '?' ? [writer] : [], label, checks);
   res.kept.forEach(function (c) {
     const was = c.source.replace(/^unchecked: /, '');
-    changes[c.row] = { status: 'active', source: ('checked ' + checks + 'x: ' + [was || 'old'].concat(res.checkers).join(' / ')).slice(0, 200) };
+    changes[c.row] = { status: 'active', source: (checkedTag(checks) + [was || 'old'].concat(res.checkers).join(' / ')).slice(0, 200) };
     if (c.rewritten) { changes[c.row].choices = JSON.stringify(c.choices); changes[c.row].answer = c.answer; }
   });
   res.failed.forEach(function (c) { changes[c.row] = { status: 'retired', source: ('rejected: failed a check | ' + c.source).slice(0, 200) }; });
   tally.kept = res.kept.length;
   tally.failed = res.failed.length;
-  updateRows(changes);
+  updateRows(changes, [ev.id]);
   recordChecks(tally);
   console.log('Checked ' + tally.written + (job.kind === 'repair' ? ' pulled' : ' unchecked') + ' questions for ' + ev.name + ' / ' + job.topic + ': ' + tally.kept + ' kept, ' + (tally.giveaway + tally.failed) + ' retired.');
   return tally;
+}
+
+/** "checked 2x: a / b" becomes "checked 2x deep: a / b + model". */
+function deepSource(src, model) {
+  let out = src.replace(/^checked (\d)x: /, 'checked $1x deep: ');
+  if (out.indexOf('deep') < 0) out = 'checked deep: ' + out;
+  return (out + ' + ' + (model || '?')).slice(0, 200);
+}
+
+/**
+ * Build mode's re-check: questions already in use get one more check by the strongest model, thinking hard.
+ * Passing ones are marked "deep"; any it disagrees with retire.
+ */
+function runDeepCheck(job, label) {
+  const ev = job.e;
+  const cand = job.rows.map(function (r) {
+    const q = qFromRow(r);
+    return { row: r._row, stem: q.stem, choices: q.choices, answer: q.answer, difficulty: diffOf(r), source: String(r.source || '') };
+  });
+  const changes = {};
+  let kept = 0, failed = 0, model = '';
+  checkChunks(cand).forEach(function (chunk) {
+    const r = checkAnswers(ev, job.topic, chunk, [], label, '', true, true);
+    model = model || r.model;
+    chunk.forEach(function (c, i) {
+      if (r.pass[i]) { changes[c.row] = { source: deepSource(c.source, r.model) }; kept++; }
+      else { changes[c.row] = { status: 'retired', source: ('rejected: failed deep check | ' + c.source).slice(0, 200) }; failed++; }
+    });
+  });
+  updateRows(changes, [ev.id]);
+  recordChecks({ written: cand.length, kept: kept, giveaway: 0, failed: failed });
+  console.log('Re-checked ' + cand.length + ' questions for ' + ev.name + ' / ' + job.topic + ' with ' + model + ': ' + kept + ' confirmed, ' + failed + ' retired.');
+  return { written: cand.length, kept: kept, giveaway: 0, failed: failed };
 }
 
 /* ---------- Replacing the old, unchecked questions ----------
@@ -1661,12 +2046,13 @@ function retireReplaced() {
   const have = {};
   qs.forEach(function (r) { if (r.status === 'active') { const k = r.eventId + '|' + r.topic + '|' + diffOf(r); have[k] = (have[k] || 0) + 1; } });
   const changes = {};
+  const touched = {};
   qs.forEach(function (r) {
     if (r.status !== 'legacy') return;
     const e = events[r.eventId];
-    if (!e || (have[r.eventId + '|' + r.topic + '|' + diffOf(r)] || 0) >= perBucket(e)) changes[r._row] = { status: 'retired', source: 'replaced' };
+    if (!e || (have[r.eventId + '|' + r.topic + '|' + diffOf(r)] || 0) >= perBucket(e)) { changes[r._row] = { status: 'retired', source: 'replaced' }; touched[r.eventId] = true; }
   });
-  const n = updateRows(changes);
+  const n = updateRows(changes, Object.keys(touched));
   if (n) console.log('Retired ' + n + ' old questions that checked ones have replaced.');
   return n;
 }
@@ -1736,7 +2122,10 @@ function adminOverview() {
   const names = {};
   readEvents(true).forEach(function (e) { names[e.id] = e.name; });
   const flags = readAll('Flags');
-  const flagged = readAll('Questions').filter(function (r) { return Number(r.flags) > 0 && r.status !== 'deleted'; }).map(function (r) {
+  // Narrow columns only; full rows just for reported questions.
+  const narrow = questionIndex();
+  const flaggedRows = narrow.filter(function (r) { return Number(r.flags) > 0 && r.status !== 'deleted'; }).map(function (r) { return r._row; });
+  const flagged = readRows('Questions', flaggedRows).map(function (r) {
     const q = qFromRow(r);
     return {
       id: q.id, eventId: q.eventId, eventName: names[q.eventId] || q.eventId, topic: q.topic, stem: q.stem,
@@ -1745,8 +2134,8 @@ function adminOverview() {
     };
   });
   return {
-    events: eventSummaries(events), flagged: flagged, target: num('BANK_TARGET', 24), usage: usageReport(), bank: bankProgress(),
-    checks: checksToday(), legacy: readAll('Questions', 10).filter(function (r) { return r.status === 'legacy'; }).length,
+    events: eventSummaries(events), flagged: flagged, target: num('BANK_TARGET', 24), usage: usageReport(), bank: bankProgress(narrow),
+    build: buildOn(), checks: checksToday(), legacy: narrow.filter(function (r) { return r.status === 'legacy'; }).length,
     models: aiProviders().indexOf('groq') >= 0 ? groqModels().map(function (m) { return { model: m, strong: groqStrong(groqModels()).indexOf(m) >= 0, spent: spentToday().indexOf(m) >= 0 }; }) : [],
     providers: aiProviders().map(function (p, i) {
       return {
@@ -1788,7 +2177,7 @@ function addEvents(names) {
 
 function cleanTopics(topics) {
   const out = (Array.isArray(topics) ? topics : []).filter(function (t) { return t && String(t.name || '').trim(); }).slice(0, 30).map(function (t) {
-    const o = { name: String(t.name).trim().slice(0, 120), weight: Math.max(0, Math.min(100, Math.round(Number(t.weight) || 0))), objectives: String(t.objectives || '').trim().slice(0, 1500) };
+    const o = { name: String(t.name).trim().slice(0, 120), weight: Math.max(0, Math.min(100, Math.round(Number(t.weight) || 0))), objectives: String(t.objectives || '').trim().slice(0, 5000) };
     if (Number(t.items) > 0) o.items = Math.round(Number(t.items));
     return o;
   });
@@ -1867,11 +2256,14 @@ function adminGenerate(eventId, topic, count) {
 function setQuestionStatus(id, status) {
   if (['active', 'hidden', 'deleted'].indexOf(status) < 0) throw fail('bad_request', 'Unknown status.');
   return withLock(function () {
-    const r = readAll('Questions').filter(function (x) { return x.id === id; })[0];
+    const r = readRows('Questions', rowsWhere('Questions', 'id', id))[0];
     if (!r) throw fail('not_found', 'That question no longer exists.');
     r.status = status;
     if (status === 'active') r.flags = 0;
     writeRow('Questions', r._row, r);
+    const ch = {};
+    ch[r._row] = { status: status, flags: r.flags, eventId: String(r.eventId) };
+    questionsChanged([String(r.eventId)], ch);
     return { saved: true };
   });
 }
@@ -1978,6 +2370,16 @@ function fetchGuidePdf(guide) {
 
 /** Has the AI read an event's official guidelines PDF and saves its knowledge areas and test-item counts as topics. */
 function loadGuideTopics(ev) {
+  const read = readGuideAreas(ev);
+  const raw = read.raw, expected = read.expected;
+  if (!raw.length) {
+    saveNote(ev, 'Couldn’t find test topics in the guidelines. Add them by hand.');
+    throw fail('guide', 'No test topics were found in the guidelines for ' + ev.name + '.');
+  }
+  return saveGuideTopics(ev, raw, expected);
+}
+/** Reads the knowledge areas, item counts and full objectives from a test's official guidelines. */
+function readGuideAreas(ev) {
   if (!ev.guide) throw fail('guide', 'This event has no guidelines link.');
   let blob;
   try { blob = fetchGuidePdf(ev.guide); }
@@ -2000,7 +2402,7 @@ function loadGuideTopics(ev) {
     const prompt = [
       (text ? 'Below is the text of' : 'This PDF is') + ' the official FBLA (Future Business Leaders of America) 2026–27 competitive event guidelines for "' + ev.name + '".',
       'Find the objective test’s study guide (the section titled "Study Guide: Knowledge Areas and Objectives").',
-      'Return every knowledge area exactly as the guidelines name it, the number of test items shown next to it in parentheses, and a summary of its objectives in your own words (under 300 characters).',
+      'Return every knowledge area exactly as the guidelines name it, the number of test items shown next to it in parentheses, and in "summary" every one of its objectives, word for word, separated by "; ". Don’t shorten or merge them: questions are written to cover each one.',
       'Also return the total number of test questions from "Event Elements". If the event has no objective test, return an empty topics list.',
     ].join('\n');
     const schema = {
@@ -2012,18 +2414,16 @@ function loadGuideTopics(ev) {
       required: ['topics', 'questions'],
     };
     let out;
-    if (text) { const at2 = text.search(/Knowledge Areas and Objectives/i); out = aiCall(prompt + '\n\nGuidelines:\n"""\n' + text.slice(Math.max(0, at2), Math.max(0, at2) + 12000) + '\n"""', schema, 0, { heavy: true, label: 'Reading guidelines', maxTokens: 3000 }); }
+    if (text) { const at2 = text.search(/Knowledge Areas and Objectives/i); out = aiCall(prompt + '\n\nGuidelines:\n"""\n' + text.slice(Math.max(0, at2), Math.max(0, at2) + 16000) + '\n"""', schema, 0, { heavy: true, label: 'Reading guidelines', maxTokens: 5000 }); }
     else if (prop('GEMINI_API_KEY', '')) out = gemini([{ inline_data: { mime_type: 'application/pdf', data: Utilities.base64Encode(blob.getBytes()) } }, { text: prompt }], schema, 0);
     else throw fail('setup', 'Turn on the Drive API service in Apps Script (Services + → Drive API → Add) so FBLA Prep can read the guidelines.');
     raw = (out && Array.isArray(out.topics) ? out.topics : []).filter(function (t) { return t && String(t.name || '').trim(); })
       .map(function (t) { return { name: String(t.name).trim(), items: Math.max(0, Math.round(Number(t.items) || 0)), summary: String(t.summary || '') }; });
     expected = Number(out && out.questions) || 100;
   }
-
-  if (!raw.length) {
-    saveNote(ev, 'Couldn’t find test topics in the guidelines. Add them by hand.');
-    throw fail('guide', 'No test topics were found in the guidelines for ' + ev.name + '.');
-  }
+  return { raw: raw, expected: expected };
+}
+function saveGuideTopics(ev, raw, expected) {
   const total = raw.reduce(function (n, t) { return n + t.items; }, 0);
   const topics = cleanTopics(raw.map(function (t) {
     return { name: t.name, items: t.items, weight: total ? (t.items / total) * 100 : 100 / raw.length, objectives: t.summary };
@@ -2075,7 +2475,7 @@ function parseKnowledgeAreas(text) {
         continue;
       }
     }
-    if (current && current.obj.join(' ').length < 1100 && !/^page \d+|competitive events guidelines|^©/i.test(lines[i])) {
+    if (current && current.obj.join(' ').length < 4800 && !/^page \d+|competitive events guidelines|^©/i.test(lines[i])) {
       current.obj.push(lines[i].replace(/^[\d.\-•▪●o\s]+(?=\S)/, ''));
     }
   }
@@ -2083,7 +2483,7 @@ function parseKnowledgeAreas(text) {
   if (topics.length < 2 || total < 20 || total > 200) return { topics: [], questions: 0 };
   const qm = all.match(/(\d{2,3})[\s-]*(?:multiple[\s-]*choice|question)/i);
   return {
-    topics: topics.map(function (t) { return { name: t.name, items: t.items, summary: t.obj.join('; ').slice(0, 1200) }; }),
+    topics: topics.map(function (t) { return { name: t.name, items: t.items, summary: t.obj.join('; ').slice(0, 5000) }; }),
     questions: qm ? Number(qm[1]) : total,
   };
 }
@@ -2662,9 +3062,12 @@ function adminReloadRubric(eventId) {
 function topUpBanks() {
   if (!aiProvider()) return;
   if (CacheService.getScriptCache().get('admin_loading')) return; // an officer is loading tests right now
-  const batches = num('TOPUP_BATCHES_PER_RUN', 2);
+  const building = buildOn() && !membersActive();
+  const batches = building ? num('BUILD_BATCHES_PER_RUN', 8) : num('TOPUP_BATCHES_PER_RUN', 4);
   const started = Date.now();
   try { retireReplaced(); } catch (err) { console.warn('Couldn’t retire replaced questions: ' + err.message); }
+  try { const warmed = warmQuestionCache(); if (warmed) console.log('Cached questions for ' + warmed + ' tests.'); } catch (err) { console.warn('Couldn’t cache questions: ' + err.message); }
+  try { const r = refreshObjectives(); if (r) console.log('Full objectives for ' + r.name + ': ' + r.updated + ' topics updated' + (r.error ? ' (' + r.error + ')' : '') + '.'); } catch (err) { console.warn('Couldn’t refresh objectives: ' + err.message); }
   // Setup work and question writing take turns: one test's topics and one rating sheet per run at most,
   // then questions every run. Nothing here waits for anything else to finish.
   const waiting = readEvents().filter(function (e) { return e.guide && !e.topics.length && e.note.indexOf('Couldn') !== 0; });
@@ -2675,15 +3078,20 @@ function topUpBanks() {
   });
 
   // Then check and write questions, every event, without anyone clicking anything. A daily budget keeps
-  // the timer from using up the AI allowance members need for presentations and role plays.
-  const budget = num('TOPUP_DAILY_TOKENS', 400000);
+  // the timer from using up the AI allowance members need for presentations and role plays. In build mode
+  // (members away) there's no budget beyond the providers' own daily limits, unless a member practiced lately.
+  const budget = building ? num('BUILD_DAILY_TOKENS', Infinity) : num('TOPUP_DAILY_TOKENS', 400000);
+  if (buildOn() && !building) console.log('Build mode is stepping aside: a member practiced in the last hour.');
   for (let i = 0; i < batches && Date.now() - started < 4 * 60 * 1000; i++) {
     if (tokensToday('Filling question banks') >= budget) { console.log('Daily budget for filling question banks reached.'); return; }
     const job = nextCheckJob();
     const best = nextBucket();
     if (!job && !best) return;
     // Checking what members already use comes before writing more, unless a topic has nothing at all.
-    const checkFirst = job && (!best || (best.n > 0 && (job.tier < best.tier || (job.tier === best.tier && job.rank <= best.rank))) || job.rank < best.rank);
+    // In build mode the two take turns, so the bank grows while everything gets checked.
+    const checkFirst = building
+      ? !!job && (!best || i % 2 === 0)
+      : job && (!best || (best.n > 0 && (job.tier < best.tier || (job.tier === best.tier && job.rank <= best.rank))) || job.rank < best.rank);
     if (checkFirst) {
       try { runCheckJob(job, 'Filling question banks'); } catch (err) { console.warn('Checking paused: ' + err.message); return; }
       continue;
@@ -2694,7 +3102,7 @@ function topUpBanks() {
       const rows = best.d === 'hard'
         ? generateQuestions(best.e, best.t.name, Math.min(10, need('hard')), 'hard', 'Filling question banks')
         : generateQuestions(best.e, best.t.name, 0, null, 'Filling question banks', { easy: need('easy'), medium: need('medium') });
-      console.log('Wrote ' + rows.length + (best.d === 'hard' ? ' hard' : ' easy/medium') + ' for ' + best.e.name + ' / ' + best.t.name + (best.grow ? ' (members used up the bank)' : ''));
+      console.log('Wrote ' + rows.length + (best.d === 'hard' ? ' hard' : ' easy/medium') + ' for ' + best.e.name + ' / ' + best.t.name + (best.grow ? ' (members used up the bank)' : best.coverage ? ' (objectives with no questions yet)' : ''));
     } catch (err) {
       console.warn('Filling paused: ' + err.message);
       return;
@@ -2719,7 +3127,11 @@ function autoLoad(id, name, run, note) {
 }
 
 /** How many questions each topic should hold at each difficulty: enough for a 100-question full test. */
-function perBucket(e) { return Math.ceil(Math.max(num('BANK_TARGET', 24), Math.ceil(110 / Math.max(1, e.topics.length))) / 3); }
+function perBucket(e) {
+  const t = Number(cfg('BANK_TARGET', 24)) > 0 ? Number(cfg('BANK_TARGET', 24)) : 24;
+  const mult = buildOn() ? (Number(cfg('BUILD_MULTIPLIER', 2)) > 0 ? Number(cfg('BUILD_MULTIPLIER', 2)) : 2) : 1;
+  return Math.ceil(Math.max(t, Math.ceil(110 / Math.max(1, e.topics.length))) * mult / 3);
+}
 
 /**
  * The next (event, topic, difficulty) to write questions for. Events members practiced, PRIORITY_EVENTS, and
@@ -2730,13 +3142,20 @@ function perBucket(e) { return Math.ceil(Math.max(num('BANK_TARGET', 24), Math.c
 function nextBucket() {
   const events = readEvents();
   // Unchecked questions count too: the timer checks them rather than writing replacements.
-  const qs = readAll('Questions', 10).filter(function (r) { return r.status === 'active' || r.status === 'legacy'; });
+  const allRows = readAll('Questions', 10);
+  const objCol = readColumn('Questions', 'objective');
+  allRows.forEach(function (r, i) { r.objective = objCol[i] || ''; });
+  const qs = allRows.filter(function (r) { return r.status === 'active' || r.status === 'legacy'; });
   const counts = {};
-  qs.forEach(function (q) { const k = q.eventId + '|' + q.topic + '|' + diffOf(q); counts[k] = (counts[k] || 0) + 1; });
+  const covered = {};
+  qs.forEach(function (q) {
+    const k = q.eventId + '|' + q.topic + '|' + diffOf(q); counts[k] = (counts[k] || 0) + 1;
+    if (q.objective) covered[q.eventId + '|' + q.topic + '|' + q.objective] = true;
+  });
   const first = priorityEvents(events);
   const all = String(prop('TOPUP_ALL', 'true')).toLowerCase() !== 'false';
   // RCE needs easy and medium most, so those come first for every test; hard (NLC) questions follow.
-  const hardLast = String(prop('FILL_HARD_LAST', 'true')).toLowerCase() !== 'false';
+  const hardLast = String(prop('FILL_HARD_LAST', buildOn() ? 'false' : 'true')).toLowerCase() !== 'false';
   const allProps = PropertiesService.getScriptProperties().getProperties();
   let best = null;
   events.forEach(function (e) {
@@ -2761,6 +3180,19 @@ function nextBucket() {
           best = { e: e, t: t, d: d, n: n, per: per, rank: rank, tier: tier, fill: fill, grow: grown, want: want, have: have };
         }
       });
+      // Every official objective needs questions, even in a topic that's already full: write a batch at the
+      // State (medium) level aimed at the objectives that have none yet (the writer picks the least covered).
+      const objs = objectiveList(t);
+      const uncovered = objs.filter(function (o) { return !covered[e.id + '|' + t.name + '|' + o]; }).length;
+      if (uncovered && have.medium >= want.medium && have.medium < growCap(e)) {
+        const rank = baseRank;
+        if (rank === 1 && !all) return;
+        const fill = (objs.length - uncovered) / objs.length;
+        const w = Object.assign({}, want, { medium: have.medium + Math.min(12, uncovered) });
+        if (!best || 0 < best.tier || (best.tier === 0 && (rank < best.rank || (rank === best.rank && fill < best.fill)))) {
+          best = { e: e, t: t, d: 'medium', n: have.medium, per: per, rank: rank, tier: 0, fill: fill, grow: false, coverage: true, want: w, have: have };
+        }
+      }
     });
   });
   return best;
@@ -2775,9 +3207,16 @@ function tokensToday(label) {
 }
 
 /** For the Admin page: how full the question banks are. */
-function bankProgress() {
+/** Every question's event, topic, difficulty, flags and status, without the big text columns. */
+function questionIndex() {
+  const base = readAll('Questions', 4); // id, eventId, topic, difficulty
+  const flags = readColumn('Questions', 'flags'), status = readColumn('Questions', 'status');
+  base.forEach(function (r, i) { r.flags = flags[i]; r.status = status[i]; });
+  return base;
+}
+function bankProgress(index) {
   const events = readEvents().filter(function (e) { return e.topics.length; });
-  const qs = readAll('Questions', 10).filter(function (r) { return r.status === 'active'; });
+  const qs = (index || questionIndex()).filter(function (r) { return r.status === 'active'; });
   const counts = {};
   qs.forEach(function (q) { const k = q.eventId + '|' + q.topic + '|' + diffOf(q); counts[k] = (counts[k] || 0) + 1; });
   let have = 0, want = 0, ready = 0;
@@ -2803,6 +3242,7 @@ function setup() {
     sh.getRange(1, 1, 1, TABS[name].length).setValues([TABS[name]]).setFontWeight('bold');
   });
   const old = retireOldQuestions(false);
+  cacheDrop([].concat.apply([], allEventIds().map(function (id) { return ['qs:' + id, 'qn:' + id]; }))); // setup can change many questions
   if (old.pulled || old.legacy) console.log('Pulled ' + old.pulled + ' old questions whose answer was the longest choice. ' + old.legacy + ' other old questions stay only until checked ones replace them (or run retireAllOldQuestions to drop them now).');
   const cleaned = cleanForeignText();
   if (cleaned) console.log('Removed ' + cleaned + ' saved items that were in another language. They’ll be rewritten in English.');
@@ -2817,6 +3257,7 @@ function setup() {
     if (t.getHandlerFunction() === 'topUpBanks') ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('topUpBanks').timeBased().everyMinutes(10).create();
+  if (buildOn()) console.log('Build mode is on (run stopBuildMode when members are back).');
   const missing = ['GOOGLE_CLIENT_ID', 'ADMIN_EMAILS'].filter(function (k) { return !prop(k, ''); });
   if (!aiProviders().length) missing.push('GROQ_API_KEY (or GEMINI_API_KEY)');
   console.log('Tabs ready and the top-up timer is on.' + (missing.length ? ' Still missing script properties: ' + missing.join(', ') : ' All required script properties are set.'));

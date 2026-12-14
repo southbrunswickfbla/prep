@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { api, errorText } from '../lib/api';
+import { useCached } from '../lib/cache';
 import { useData } from '../lib/data';
 import { clock, eventMastery, LETTERS, LEVEL_LABEL, savedLevel, shortDate, topicMastery } from '../lib/format';
 import { Bar, btn, Loading, Notice, PageHead } from '../components/Layout';
@@ -11,17 +12,16 @@ import type { Results as ResultsT } from '../types';
 export function Results() {
   const { sessionId = '' } = useParams();
   const navigate = useNavigate();
-  const [res, setRes] = useState<ResultsT | null>(() => {
+  const [first] = useState<ResultsT | null>(() => {
     try { return JSON.parse(sessionStorage.getItem('fblaprep.results.' + sessionId) || 'null') as ResultsT | null; } catch { return null; }
   });
+  const cached = useCached<ResultsT>(first ? null : 'results.' + sessionId, () => api.results(sessionId), false);
+  const res = first || cached.data || null;
   const [error, setError] = useState('');
+  useEffect(() => { if (cached.error) setError(cached.error); }, [cached.error]);
   const [show, setShow] = useState<'missed' | 'all'>('missed');
   const [starting, setStarting] = useState(false);
 
-  useEffect(() => {
-    if (res) return;
-    api.results(sessionId).then(setRes).catch((e) => setError(errorText(e)));
-  }, [sessionId, res]);
 
   if (error) return <Notice tone="bad">{error}</Notice>;
   if (!res) return <Loading label="Loading results…" />;

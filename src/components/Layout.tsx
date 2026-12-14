@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, Suspense, useContext, useEffect, useState, type ReactNode } from 'react';
 import { NavLink, Link, Outlet, useLocation } from 'react-router';
 import { useAuth } from '../lib/auth';
 import { useDataMaybe } from '../lib/data';
@@ -248,7 +248,7 @@ export function Layout() {
         )}
         {!focus && <Header />}
         <main className={focus ? 'w-full flex-1' : 'mx-auto w-full max-w-6xl flex-1 px-5 pb-20 pt-8 sm:px-8'}>
-          <Outlet />
+          <Suspense fallback={<Loading />}><Outlet /></Suspense>
         </main>
         {!focus && <Footer />}
       </div>

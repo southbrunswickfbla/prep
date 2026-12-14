@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { api, errorText } from '../lib/api';
+import { useCached } from '../lib/cache';
 import { useData } from '../lib/data';
 import { savedLevel } from '../lib/format';
 import { BackLink, btn, Loading, Notice } from '../components/Layout';
@@ -43,16 +44,15 @@ export function Study() {
   const topic = decodeURIComponent(rawTopic);
   const { data } = useData();
   const navigate = useNavigate();
-  const [notes, setNotes] = useState<StudyNotes | null>(null);
+  const cached = useCached<StudyNotes>('notes.' + eventId + '.' + topic, () => api.notes(eventId, topic));
+  const notes = cached.data || null;
+  const setNotes = cached.set;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const event = data?.events.find((e) => e.id === eventId);
   const level = savedLevel(eventId);
 
-  useEffect(() => {
-    setNotes(null); setError('');
-    api.notes(eventId, topic).then(setNotes).catch((e) => setError(errorText(e)));
-  }, [eventId, topic]);
+  useEffect(() => { setError(cached.error); }, [cached.error]);
 
   async function drill() {
     setBusy(true);

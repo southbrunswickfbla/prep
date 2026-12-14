@@ -12,6 +12,6 @@ export const mainSite = {
   competitions: (q?: string) => MAIN_SITE + '/competitions' + (q ? '?q=' + encodeURIComponent(q) : ''),
   eventFinder: MAIN_SITE + '/event-finder',
   schedule: MAIN_SITE + '/schedule',
-  logo: import.meta.env.BASE_URL + 'logo.png',
-  logoLight: import.meta.env.BASE_URL + 'logo-light.png',
+  logo: import.meta.env.BASE_URL + 'logo.webp',
+  logoLight: import.meta.env.BASE_URL + 'logo-light.webp',
 };

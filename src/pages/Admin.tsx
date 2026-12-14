@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, errorText } from '../lib/api';
+import { keep, peek } from '../lib/cache';
 import { useData } from '../lib/data';
 import { LETTERS, plural } from '../lib/format';
 import { btn, External, Loading, Notice, PageHead } from '../components/Layout';
@@ -191,7 +192,7 @@ function UsagePanel({ days, models = [], providers = [] }: { days: UsageDay[]; m
 
 export function Admin() {
   const { data, refresh } = useData();
-  const [ov, setOv] = useState<AdminOverview | null>(null);
+  const [ov, setOv] = useState<AdminOverview | null>(() => peek<AdminOverview>('admin.overview') || null);
   const [error, setError] = useState('');
   const [fbla, setFbla] = useState<{ running: boolean; loaded: number; remaining: number | null; failed: { name: string; error: string }[]; error: string; waiting?: string } | null>(null);
 
@@ -270,7 +271,7 @@ export function Admin() {
     } catch (e) { setJLoad({ running: false, text: errorText(e), tone: 'bad' }); }
   }
   const load = useCallback(async () => {
-    try { setOv(await api.admin.overview()); setError(''); } catch (e) { setError(errorText(e)); }
+    try { const o = await api.admin.overview(); keep('admin.overview', o); setOv(o); setError(''); } catch (e) { setError(errorText(e)); }
   }, []);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { api.admin.readiness().then(setReady).catch(() => setReady([])); }, []);

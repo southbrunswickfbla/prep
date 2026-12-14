@@ -1,14 +1,20 @@
+import { lazy } from 'react';
 import { BrowserRouter, Link, Route, Routes } from 'react-router';
 import { AuthProvider, useAuth } from './lib/auth';
 import { DataProvider } from './lib/data';
 import { Layout, Loading, btn } from './components/Layout';
-import { Dashboard, Landing } from './pages/Home';
+import { Dashboard, Landing, SignInAgain } from './pages/Home';
 import { EventDetail, EventList } from './pages/Practice';
 import { Session } from './pages/Session';
 import { Progress, Results } from './pages/Results';
-import { Admin } from './pages/Admin';
 import { Study } from './pages/Study';
-import { PresentEvent, PresentList, PresentResultPage } from './pages/Present';
+
+// Presentations, role plays and Admin load as separate files: the first visit downloads less, and they're
+// fetched quietly in the background once the dashboard is up.
+const Admin = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Admin })));
+const PresentList = lazy(() => import('./pages/Present').then((m) => ({ default: m.PresentList })));
+const PresentEvent = lazy(() => import('./pages/Present').then((m) => ({ default: m.PresentEvent })));
+const PresentResultPage = lazy(() => import('./pages/Present').then((m) => ({ default: m.PresentResultPage })));
 
 function NotFound() {
   return (
@@ -20,7 +26,7 @@ function NotFound() {
 }
 
 function Shell() {
-  const { status } = useAuth();
+  const { status, needsSignIn } = useAuth();
   if (status === 'loading') {
     return (
       <Routes><Route element={<Layout />}><Route path="*" element={<Loading />} /></Route></Routes>
@@ -53,6 +59,7 @@ function Shell() {
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>
+      {needsSignIn && <SignInAgain />}
     </DataProvider>
   );
 }

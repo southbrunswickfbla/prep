@@ -32,6 +32,24 @@ const MODES = [
   { to: '/roleplay', count: '12', title: 'Role plays' },
 ];
 
+/** Shown over the open page when the sign-in runs out: nothing on the page is lost. */
+export function SignInAgain() {
+  const { renderButton, signOut, error } = useAuth();
+  const btnRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { renderButton(btnRef.current); }, [renderButton]);
+  return (
+    <div className="fixed inset-0 z-[100] grid place-items-center bg-navy-950/55 p-5 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="signin-again">
+      <div className="cut-corner w-full max-w-sm animate-rise bg-white p-7 shadow-[0_30px_60px_-30px_rgba(0,0,0,0.6)] [--cut:28px]">
+        <h2 id="signin-again" className="display text-[30px] text-navy-900">Sign in again</h2>
+        <p className="mt-3 text-[16px] text-ink-2">Your answers are saved. Sign in to keep going.</p>
+        <div ref={btnRef} className="mt-6 min-h-[44px]" />
+        {error && <div className="mt-4"><Notice tone="bad">{error}</Notice></div>}
+        <button onClick={signOut} className={`${btn.link} mt-5 text-[14px]`}>Sign out instead</button>
+      </div>
+    </div>
+  );
+}
+
 export function Landing() {
   const { renderButton, demoSignIn, error, status } = useAuth();
   const btnRef = useRef<HTMLDivElement>(null);

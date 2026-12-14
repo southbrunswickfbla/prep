@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ALLOWED_DOMAINS, CLIENT_ID, DEMO } from './config';
 import { connectAuth } from './api';
+import { forgetAll, setCacheOwner } from './cache';
 
 type GoogleId = {
   initialize: (o: Record<string, unknown>) => void;
@@ -14,6 +15,8 @@ export type Profile = { email: string; name: string; givenName: string; picture:
 type Status = 'loading' | 'signedOut' | 'signedIn';
 type AuthState = {
   status: Status;
+  /** The sign-in ran out while a page was open. The page stays put and asks to sign in again on top. */
+  needsSignIn: boolean;
   profile: Profile | null;
   error: string;
   signOut: () => void;
@@ -73,6 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(saved.current?.profile || null);
   const [status, setStatus] = useState<Status>(saved.current ? 'signedIn' : 'loading');
   const [error, setError] = useState('');
+  const [needsSignIn, setNeedsSignIn] = useState(false);
   const idToken = useRef<string | null>(null);
   const session = useRef<string | null>(saved.current?.session || null);
   const profileRef = useRef<Profile | null>(saved.current?.profile || null);
@@ -88,7 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const clear = useCallback(() => {
     idToken.current = null; session.current = null; profileRef.current = null;
-    setProfile(null); setStatus('signedOut');
+    setProfile(null); setStatus('signedOut'); setNeedsSignIn(false);
     try { localStorage.removeItem(STORE); } catch { /* ignore */ }
   }, []);
 
@@ -106,14 +110,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setError('');
     flag(SIGNED_OUT, false);
     idToken.current = jwt; session.current = null; profileRef.current = p;
-    setProfile(p); setStatus('signedIn');
+    setProfile(p); setStatus('signedIn'); setNeedsSignIn(false);
   }, [clear]);
 
   // Connected during render, not in an effect: pages ask for data in their own effects, which React runs
   // before this provider's effects. Connecting late sent the first request with no sign-in on every return visit.
+  setCacheOwner(profile?.email || '');
   connectAuth(
     () => ({ idToken: idToken.current, session: session.current }),
-    () => { clear(); trySilent(); },
+    () => {
+      // Keep whatever page is open (a test in progress stays on screen) and ask to sign in again on top of it.
+      idToken.current = null; session.current = null;
+      try { localStorage.removeItem(STORE); } catch { /* ignore */ }
+      if (!profileRef.current) { clear(); return; }
+      setNeedsSignIn(true);
+      silentTried.current = false;
+      trySilent();
+    },
     (s) => {
       session.current = s;
       if (profileRef.current) { try { localStorage.setItem(STORE, JSON.stringify({ session: s, profile: profileRef.current })); } catch { /* ignore */ } }
@@ -152,6 +165,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(() => {
     window.google?.accounts?.id?.disableAutoSelect();
     flag(SIGNED_OUT, true);
+    forgetAll();
     clear();
   }, [clear]);
 
@@ -163,7 +177,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setStatus('signedIn');
   }, []);
 
-  const value = useMemo<AuthState>(() => ({ status, profile, error, signOut, renderButton, demoSignIn }), [status, profile, error, signOut, renderButton, demoSignIn]);
+  const value = useMemo<AuthState>(() => ({ status, needsSignIn, profile, error, signOut, renderButton, demoSignIn }), [status, needsSignIn, profile, error, signOut, renderButton, demoSignIn]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { api, errorText } from '../lib/api';
+import { useCached } from '../lib/cache';
 import { clock, plural, shortDate } from '../lib/format';
 import { blobToBase64, recordingSupported, speak, stopSpeaking, useRecorder, type Recording } from '../lib/recorder';
 import { BackLink, Bar, btn, External, Loading, Notice, PageHead, useFocusMode } from '../components/Layout';
@@ -24,10 +25,8 @@ function timing(e: { presentMin: number; qaMin: number; prepMin: number }) {
 /* ====================== Event list ====================== */
 
 export function PresentList({ kind = 'presentation' }: { kind?: 'presentation' | 'roleplay' }) {
-  const [events, setEvents] = useState<JudgeEvent[] | null>(null);
-  const [error, setError] = useState('');
+  const { data: events, error } = useCached<JudgeEvent[]>('present.events', api.present.events);
   const [q, setQ] = useState('');
-  useEffect(() => { api.present.events().then(setEvents).catch((e) => setError(errorText(e))); }, []);
   if (error) return <Notice tone="bad">{error}</Notice>;
   if (!events) return <Loading label="Loading…" />;
 
@@ -126,10 +125,9 @@ export function PresentEvent() {
   const interjectAsked = useRef(false);
   const roleplay = ev?.kind === 'roleplay';
 
-  useEffect(() => {
-    api.present.event(eventId).then(setEv).catch((e) => setLoadError(errorText(e)));
-    return () => stopSpeaking();
-  }, [eventId]);
+  const cachedEv = useCached<JudgeEventDetail>('present.event.' + eventId, () => api.present.event(eventId));
+  useEffect(() => { if (cachedEv.data) setEv(cachedEv.data); if (cachedEv.error) setLoadError(cachedEv.error); }, [cachedEv.data, cachedEv.error]);
+  useEffect(() => () => stopSpeaking(), [eventId]);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 250); return () => clearInterval(t); }, []);
   useEffect(() => { if (slides?.url) return () => URL.revokeObjectURL(slides.url); }, [slides]);
 
@@ -587,11 +585,12 @@ function highlightFillers(text: string) {
 
 export function PresentResultPage() {
   const { id = '' } = useParams();
-  const [res, setRes] = useState<PresentResult | null>(() => {
+  const [first] = useState<PresentResult | null>(() => {
     try { return JSON.parse(sessionStorage.getItem('fblaprep.present.' + id) || 'null') as PresentResult | null; } catch { return null; }
   });
-  const [error, setError] = useState('');
-  useEffect(() => { if (!res) api.present.result(id).then(setRes).catch((e) => setError(errorText(e))); }, [id, res]);
+  const cached = useCached<PresentResult>(first ? null : 'present.result.' + id, () => api.present.result(id), false);
+  const res = first || cached.data || null;
+  const error = cached.error;
   if (error) return <Notice tone="bad">{error}</Notice>;
   if (!res) return <Loading label="Loading…" />;
 
