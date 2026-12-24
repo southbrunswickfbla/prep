@@ -108,3 +108,13 @@ h1, h2, h3, h4 { letter-spacing: -0.012em; text-wrap: balance; }
   input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; border-color: var(--color-blue); box-shadow: 0 0 0 3px rgb(47 85 181 / 0.18); }
   input::placeholder, textarea::placeholder { color: var(--color-ink-3); }
 }
+
+/* Flashcards: the card turns over in place. Both faces share one grid cell, so the card is as tall as its longer side. */
+@layer components {
+  .flip { perspective: 1600px; }
+  .flip-inner { display: grid; transform-style: preserve-3d; transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .flip-inner > * { grid-area: 1 / 1; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+  .flip-inner > .flip-back { transform: rotateY(180deg); }
+  .flip.is-flipped .flip-inner { transform: rotateY(180deg); }
+}
+@media (prefers-reduced-motion: reduce) { .flip-inner { transition: none; } }

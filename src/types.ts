@@ -70,9 +70,13 @@ export type ModelStatus = { model: string; strong: boolean; spent: boolean };
 export type ProviderStatus = { name: string; main: boolean; spent: boolean; studentText: boolean };
 export type AdminOverview = { events: EventSummary[]; flagged: FlaggedQuestion[]; target: number; aiReady: boolean; model: string; usage?: UsageDay[]; models?: ModelStatus[]; providers?: ProviderStatus[];
   bank?: { have: number; want: number; eventsFull: number; events: number; budget: number; usedToday: number; focus?: boolean };
-  checks?: { written?: number; kept?: number; giveaway?: number; failed?: number }; legacy?: number };
+  checks?: { written?: number; kept?: number; giveaway?: number; failed?: number }; legacy?: number; older?: number };
 
 export type StudyNotes = { content: string; updated: string };
+
+/** A flashcard made from a checked question: the question on the front (choices only when it needs them). */
+export type Flashcard = { id: string; topic: string; difficulty: 'easy' | 'medium' | 'hard'; front: string; choices?: string[]; answer: string; explanation: string };
+export type FlashDeck = { eventId: string; eventName: string; topic: string; cards: Flashcard[]; total: number };
 
 export type ReadinessRow = {
   eventId: string; eventName: string; category: string;

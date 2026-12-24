@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { Link, useNavigate, useParams } from 'react-router';
 import { api, errorText } from '../lib/api';
 import { useCached } from '../lib/cache';
 import { useData } from '../lib/data';
@@ -75,6 +75,7 @@ export function Study() {
 
       <div className="mt-6 flex flex-wrap gap-3">
         <button className={btn.gold} disabled={busy} onClick={() => void drill()}>{busy ? 'Starting…' : 'Drill this topic'}</button>
+        <Link to={`/cards/${eventId}/${encodeURIComponent(topic)}`} className={btn.navy}>Flashcards</Link>
         {data?.me.admin && notes && (
           <button className={btn.quiet} disabled={busy} onClick={async () => {
             setBusy(true); setError('');

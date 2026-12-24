@@ -1,3 +1,4 @@
+import { RCE_TESTING_DATE } from './config';
 import type { Level, Mastery, Mode } from '../types';
 
 export function todayISO(): string {
@@ -22,13 +23,26 @@ export const LEVELS: { id: Level; label: string; name: string; desc: string }[] 
 ];
 export const LEVEL_LABEL: Record<Level, string> = { rce: 'RCE', slc: 'SLC', nlc: 'NLC' };
 
-/** The level a member last picked for an event, remembered on this device. */
+/** RCE testing day has passed: members who qualified are getting ready for State. */
+export function afterRce(): boolean { return Date.now() > Date.parse(RCE_TESTING_DATE + 'T23:59:59'); }
+export function defaultLevel(): Level { return afterRce() ? 'slc' : 'rce'; }
+
+/**
+ * The level a member last picked for an event, remembered on this device. Picks saved before RCE (the old key)
+ * are kept only if they weren't RCE, so everyone lands on SLC now unless they choose otherwise.
+ */
 export function savedLevel(eventId: string): Level {
-  try { const v = localStorage.getItem('fblaprep.level.' + eventId); if (v === 'rce' || v === 'slc' || v === 'nlc') return v; } catch { /* ignore */ }
-  return 'rce';
+  const ok = (v: string | null): v is Level => v === 'rce' || v === 'slc' || v === 'nlc';
+  try {
+    const v = localStorage.getItem('fblaprep.lvl.' + eventId);
+    if (ok(v)) return v;
+    const old = localStorage.getItem('fblaprep.level.' + eventId);
+    if (ok(old) && (old !== 'rce' || !afterRce())) return old;
+  } catch { /* ignore */ }
+  return defaultLevel();
 }
 export function saveLevel(eventId: string, level: Level) {
-  try { localStorage.setItem('fblaprep.level.' + eventId, level); } catch { /* ignore */ }
+  try { localStorage.setItem('fblaprep.lvl.' + eventId, level); } catch { /* ignore */ }
 }
 
 /** Mastery for one event: percent correct across every topic, or null if never practiced. */

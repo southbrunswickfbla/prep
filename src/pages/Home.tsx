@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { useAuth } from '../lib/auth';
 import { useData } from '../lib/data';
 import { CLIENT_ID, DEMO, RCE_TESTING_DATE } from '../lib/config';
-import { daysUntil, eventMastery } from '../lib/format';
+import { afterRce, daysUntil, eventMastery } from '../lib/format';
 import { Bar, btn, Loading, Notice } from '../components/Layout';
 import { ModeTiles, ScorePip, Shards } from '../components/Bits';
 
@@ -61,7 +61,7 @@ export function Landing() {
         <Shards tone="night" assemble className="pointer-events-none absolute -bottom-24 -right-28 w-[30rem] sm:w-[40rem] lg:-bottom-10 lg:-right-20 lg:w-[50rem]" />
         <div className="relative mx-auto grid max-w-6xl gap-12 px-5 pb-28 pt-14 sm:px-8 sm:pb-36 sm:pt-20 lg:grid-cols-[1.2fr_0.8fr] lg:items-center lg:gap-14 short:pb-24 short:pt-10">
           <div className="animate-rise">
-            <h1 className="display text-[clamp(2.75rem,min(8vw,12vh),5.75rem)] text-white">Practice like it’s RCE.</h1>
+            <h1 className="display text-[clamp(2.75rem,min(8vw,12vh),5.75rem)] text-white">Practice like it’s {afterRce() ? 'SLC' : 'RCE'}.</h1>
             <p className="mt-4 text-xl font-semibold text-gold [font-stretch:115%] sm:text-2xl">FBLA Prep</p>
             <div className="mt-9 short:mt-7">
               {DEMO

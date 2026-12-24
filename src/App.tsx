@@ -12,6 +12,7 @@ import { Study } from './pages/Study';
 // Presentations, role plays and Admin load as separate files: the first visit downloads less, and they're
 // fetched quietly in the background once the dashboard is up.
 const Admin = lazy(() => import('./pages/Admin').then((m) => ({ default: m.Admin })));
+const Flashcards = lazy(() => import('./pages/Flashcards').then((m) => ({ default: m.Flashcards })));
 const PresentList = lazy(() => import('./pages/Present').then((m) => ({ default: m.PresentList })));
 const PresentEvent = lazy(() => import('./pages/Present').then((m) => ({ default: m.PresentEvent })));
 const PresentResultPage = lazy(() => import('./pages/Present').then((m) => ({ default: m.PresentResultPage })));
@@ -46,6 +47,8 @@ function Shell() {
           <Route path="practice" element={<EventList />} />
           <Route path="practice/:eventId" element={<EventDetail />} />
           <Route path="study/:eventId/:topic" element={<Study />} />
+          <Route path="cards/:eventId" element={<Flashcards />} />
+          <Route path="cards/:eventId/:topic" element={<Flashcards />} />
           <Route path="session" element={<Session />} />
           <Route path="results/:sessionId" element={<Results />} />
           <Route path="progress" element={<Progress />} />

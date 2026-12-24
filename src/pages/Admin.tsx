@@ -301,6 +301,7 @@ export function Admin() {
               <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/15"><div className="h-full rounded-full bg-gold" style={{ width: `${Math.round((ov.bank.have / ov.bank.want) * 100)}%` }} /></div>
             </div>
           )}
+          {ov.older ? <p className="mt-2 text-[13px] text-navy-100">{ov.older.toLocaleString()} older questions being replaced with harder State-level ones</p> : null}
           {(ov.checks?.written || ov.legacy) ? (
             <p className="mt-3 text-[13px] text-navy-100">
               {ov.checks?.written ? `Today: ${ov.checks.kept || 0} kept, ${(ov.checks.giveaway || 0) + (ov.checks.failed || 0)} thrown out` : ''}

@@ -1,5 +1,5 @@
 /**
- * SBHS FBLA Prep — backend (Google Apps Script), v4.6
+ * SBHS FBLA Prep — backend (Google Apps Script), v4.7
  *
  * Paste this into the Apps Script project attached to the "FBLA Prep Data" Google Sheet,
  * save, then run setup() once. Full steps are in SETUP.md.
@@ -43,8 +43,9 @@
  *  TOPUP_ALL             default true: the timer fills every event on its own. "false" fills only practiced and priority events.
  *  PRIORITY_EVENTS       optional comma list of event names to fill first (for example the RCE tests with the most sign-ups).
  *  TOPUP_DAILY_TOKENS    default 400000: the most the timer spends per day, so members keep enough AI for practice.
- *  FILL_HARD_LAST        default true: fill easy and medium questions for every test before any hard (NLC) ones.
- *                        allows 800,000 tokens a day for questions.
+ *  FILL_HARD_LAST        default false: "true" fills easy and medium questions for every test before any hard ones.
+ *  STYLE_SINCE           set automatically by v4.7: when questions started being written in the harder, more specific
+ *                        State-level style. Medium and hard questions written before it are replaced topic by topic.
  *  GROQ_MODELS           optional comma list of Groq models to rotate through, strongest first, like
  *                        "openai/gpt-oss-120b, openai/gpt-oss-20b, qwen/qwen3.8-27b". Each has its own free daily limit.
  *  GROQ_STRONG_MODELS    optional comma list of models trusted with scoring and hard questions. Default: the first in GROQ_MODELS.
@@ -55,7 +56,7 @@
  *  AI_MIN_GAP_MS        default 6000. Minimum time between AI calls, to stay under the free per-minute limit.
  */
 
-const VERSION = 'v4.6';
+const VERSION = 'v4.7';
 const DEFAULT_MODEL = 'gemini-flash-latest';
 
 const TABS = {
@@ -77,16 +78,34 @@ const TABS = {
  */
 const LEVELS = {
   rce: { label: 'RCE', mix: { easy: 0.35, medium: 0.5, hard: 0.15 } },
-  slc: { label: 'SLC', mix: { easy: 0.15, medium: 0.6, hard: 0.25 } },
+  slc: { label: 'SLC', mix: { easy: 0.1, medium: 0.55, hard: 0.35 } },
   nlc: { label: 'NLC', mix: { medium: 0.3, hard: 0.7 } },
 };
 const DIFFICULTY_GUIDE = {
   easy: 'Regional (RCE) level: the real regional test is not a vocabulary quiz. Test the exact terms and concepts named in the objectives, often inside a one- or two-sentence situation, with wrong choices that are closely related terms a student could mix up. Nothing a student could answer by common sense alone.',
-  medium: 'State (SLC) level: applied questions, such as short business scenarios, comparing similar concepts, and one- or two-step calculations.',
-  hard: 'National (NLC) level: the hardest questions, such as multi-step scenarios and calculations, subtle differences between very plausible choices, and specific terms, laws, and standards from the objectives.',
+  medium: 'State (SLC) level, harder and more specific than regional: most questions are a two- to four-sentence business situation with concrete details (who, what happened, numbers where they fit) that asks which exact term, law, principle, step, or result applies. Every wrong choice is a real, closely related term or a plausible result from the same objective, so only a student who knows the precise definitions can tell them apart. Some ask for the BEST, MOST likely, or FIRST action, or which choice does NOT apply. Include one- or two-step calculations where the topic has them.',
+  hard: 'National (NLC) level: the hardest questions: multi-step situations and calculations, specific named laws, acts, standards, models, and frameworks from the objectives, and choices that differ in one precise detail, so only a student who knows the material exactly gets it right.',
 };
 function levelOf(v) { return LEVELS[String(v || '').toLowerCase()] ? String(v).toLowerCase() : 'rce'; }
 function diffOf(q) { return ['easy', 'medium', 'hard'].indexOf(q.difficulty) >= 0 ? q.difficulty : 'medium'; }
+
+/* ---------- v4.7: the harder, more specific State-level style ----------
+ * Members said practice questions were easier and more general than the real test. From v4.7 the writer tests exact
+ * terms inside specific situations. Medium and hard questions written before that ("older style") stay in use only
+ * until their topic has a full set in the new style; then they retire. STYLE_SINCE holds when the new style began. */
+function styleSince() {
+  if (CFG_MEMO.__styleT) return CFG_MEMO.__styleT;
+  let v = prop('STYLE_SINCE', '');
+  if (!v || !isFinite(Date.parse(v))) {
+    v = nowIso();
+    try { PropertiesService.getScriptProperties().setProperty('STYLE_SINCE', v); } catch (_) { /* next run sets it */ }
+  }
+  CFG_MEMO.__styleT = Date.parse(v);
+  return CFG_MEMO.__styleT;
+}
+function timeOf(v) { if (v instanceof Date) return v.getTime(); const t = Date.parse(String(v || '')); return isFinite(t) ? t : 0; }
+/** A medium or hard question written before the State-level style. Easy (regional) questions are never older style. */
+function olderStyle(q) { return diffOf(q) !== 'easy' && timeOf(q.created) < styleSince(); }
 
 /* ====================== Web app entry points ====================== */
 
@@ -125,6 +144,7 @@ function route(action, b, user) {
     case 'dashboard': return dashboard(user);
     case 'start': return startSession(user, String(b.eventId || ''), String(b.mode || 'drill'), b.topic ? String(b.topic) : '', levelOf(b.level));
     case 'notes': return studyNotes(user, String(b.eventId || ''), String(b.topic || ''), !!b.regenerate);
+    case 'flashcards': return flashcards(String(b.eventId || ''), b.topic ? String(b.topic) : '');
     case 'submit': return submitSession(user, String(b.sessionId || ''), b.answers || {}, Number(b.seconds) || 0);
     case 'results': return sessionResults(user, String(b.sessionId || ''));
     case 'flag': return flagQuestion(user, String(b.questionId || ''), String(b.reason || '').slice(0, 200));
@@ -453,9 +473,9 @@ function userKey(email) { return Utilities.base64EncodeWebSafe(email).slice(0, 2
 
 /* ---------- One test's questions ---------- */
 function usableStatus(st) { return st !== 'retired' && st !== 'deleted'; }
-function packQ(q) { return [q.id, q.topic, q.difficulty, q.stem, q.choices, q.answer, q.explanation, q.flags, q.status, q._row]; }
+function packQ(q) { return [q.id, q.topic, q.difficulty, q.stem, q.choices, q.answer, q.explanation, q.flags, q.status, q._row, q.created || '']; }
 function unpackQ(a, eventId) {
-  return { id: a[0], eventId: eventId, topic: a[1], difficulty: a[2], stem: a[3], choices: a[4], answer: a[5], explanation: a[6], flags: a[7], status: a[8], _row: a[9] };
+  return { id: a[0], eventId: eventId, topic: a[1], difficulty: a[2], stem: a[3], choices: a[4], answer: a[5], explanation: a[6], flags: a[7], status: a[8], _row: a[9], created: a[10] || '' };
 }
 function putEventQuestions(eventId, qs) {
   cacheSetBig('qs:' + eventId, qs.map(packQ));
@@ -588,7 +608,7 @@ function qFromRow(r) {
     id: String(r.id), eventId: String(r.eventId), topic: String(r.topic), difficulty: String(r.difficulty || ''),
     stem: String(r.stem), choices: jsonArr(r.choices).map(String), answer: Number(r.answer),
     explanation: String(r.explanation || ''), flags: Number(r.flags) || 0, status: String(r.status || 'active'), _row: r._row,
-    objective: String(r.objective || ''),
+    objective: String(r.objective || ''), created: r.created instanceof Date ? r.created.toISOString() : String(r.created || ''),
   };
 }
 function readQuestions(eventId) {
@@ -747,8 +767,11 @@ function startSession(user, eventId, mode, topic, level) {
       for (let k = 0; k < plan[name]; k++) {
         const want = pickDifficulty(mix);
         // Checked questions first (new, then repeats); old unchecked ones only when nothing checked is left.
+        // Among unseen checked questions, ones in the State-level style come before older-style ones.
         const order = [
+          function (q) { return !old[q.id] && diffOf(q) === want && !seen[q.id] && !olderStyle(q); },
           function (q) { return !old[q.id] && diffOf(q) === want && !seen[q.id]; },
+          function (q) { return !old[q.id] && allowed(q) && !seen[q.id] && !olderStyle(q); },
           function (q) { return !old[q.id] && allowed(q) && !seen[q.id]; },
           function (q) { return !old[q.id] && allowed(q); },
           function (q) { return old[q.id] && allowed(q) && !seen[q.id]; },
@@ -767,7 +790,8 @@ function startSession(user, eventId, mode, topic, level) {
       const names = topics.map(function (t) { return t.name; });
       const rest = shuffled(bank.filter(function (q) { return !used[q.id] && names.indexOf(q.topic) >= 0; }))
         .concat(shuffled(legacy.filter(function (q) { return !used[q.id] && names.indexOf(q.topic) >= 0; })));
-      rest.sort(function (a, b) { return (allowed(b) ? 1 : 0) - (allowed(a) ? 1 : 0); });
+      const later = function (q) { return (allowed(q) ? 0 : 4) + (q.status === 'legacy' ? 2 : 0) + (olderStyle(q) ? 1 : 0); };
+      rest.sort(function (a, b) { return later(a) - later(b); });
       rest.slice(0, size - chosen.length).forEach(function (q) { chosen.push(q); });
     }
     if (!chosen.length) {
@@ -821,10 +845,10 @@ function readGrow(eventId, all) {
   const raw = all ? all['grow_' + eventId] : PropertiesService.getScriptProperties().getProperty('grow_' + eventId);
   try { return JSON.parse(raw || '{}') || {}; } catch (_) { return {}; }
 }
-function growCap(e) { return perBucket(e) * Math.max(1, num('GROW_MAX', 4)); }
+function growCap(e, d) { return perBucket(e, d) * Math.max(1, num('GROW_MAX', 4)); }
 /** How many questions a topic should hold at one difficulty: the base target, or more once members have used it up. */
 function bucketTarget(e, grow, topicName, d) {
-  return Math.min(growCap(e), Math.max(perBucket(e), Number(grow[topicName + '|' + d]) || 0));
+  return Math.min(growCap(e, d), Math.max(perBucket(e, d), Number(grow[topicName + '|' + d]) || 0));
 }
 /**
  * After a session is picked: for each topic and difficulty it used, if this member now has fewer than GROW_WHEN_LEFT
@@ -833,13 +857,12 @@ function bucketTarget(e, grow, topicName, d) {
  */
 function noteDemand(ev, bank, stats, mix, topicNames, used) {
   const left = num('GROW_WHEN_LEFT', 6);
-  const step = perBucket(ev);
-  const cap = growCap(ev);
   const want = {};
   topicNames.forEach(function (name) {
     const seen = stats[name] ? stats[name].seen : {};
     Object.keys(mix).forEach(function (d) {
       if (!(mix[d] > 0)) return;
+      const step = perBucket(ev, d), cap = growCap(ev, d);
       const bucket = bank.filter(function (q) { return q.topic === name && diffOf(q) === d; });
       const unseen = bucket.filter(function (q) { return !seen[q.id] && !used[q.id]; }).length;
       if (unseen < left && bucket.length < cap) want[name + '|' + d] = Math.min(cap, bucket.length + step);
@@ -1493,7 +1516,8 @@ function generateQuestions(ev, topicName, count, difficulty, label, mix) {
 
   // Each question targets one official objective, starting with the ones that have the fewest questions.
   const objs = objectiveList(topic);
-  const targets = objs.length ? neediestObjectives(objs, existing, mixKeys ? null : difficulty, n) : [];
+  const current = existing.filter(function (q) { return !olderStyle(q); }); // older-style questions are being replaced
+  const targets = objs.length ? neediestObjectives(objs, current, mixKeys ? null : difficulty, n) : [];
   const prompt = [
     'You write practice questions for the FBLA (Future Business Leaders of America) high school competitive event "' + ev.name + '" for the 2026–27 school year.',
     'Write ' + n + ' multiple-choice questions for this topic on the event’s objective test: "' + topic.name + '".',
@@ -1501,7 +1525,8 @@ function generateQuestions(ev, topicName, count, difficulty, label, mix) {
       ? 'The official 2026–27 objectives to test, numbered. Spread the questions across them as evenly as you can, test each one directly (not a loosely related idea), and set "objective" to the number it tests:\n' + targets.map(function (o, i) { return (i + 1) + '. ' + o; }).join('\n')
       : topic.objectives ? 'What this topic covers: ' + topic.objectives : '',
     'Stay inside what these objectives cover: no questions on other topics, even related ones.',
-    'Match how real FBLA objective tests are written: professional and precise, most questions describing a short business situation and asking which term, principle, or action applies, plus calculations where they fit. Wrong choices are related terms from the same topic, so the student has to know the difference.',
+    'Match how real FBLA objective tests are written: professional and precise, most questions describing a specific business situation and asking which term, principle, or action applies, plus calculations where they fit. Wrong choices are related terms from the same topic, so the student has to know the difference.',
+    'Be specific. Students who took the real test said practice questions were too general: the real test asks about exact definitions, named laws and standards, steps in a process, and formulas. Every question must hinge on one exact term, rule, law, formula, model, or procedure from the objectives, using the standard textbook wording for this subject. Never write a question that common sense alone answers, such as picking the most ethical or polite choice when the others are plainly wrong.',
     mixKeys ? 'Write exactly ' + mixKeys.map(function (k) { return mix[k] + ' ' + k; }).join(' and ') + ' questions, and label each one\'s "difficulty". ' + mixKeys.map(function (k) { return k + ' = ' + DIFFICULTY_GUIDE[k]; }).join(' ')
       : difficulty ? 'Difficulty for every question in this set: ' + DIFFICULTY_GUIDE[difficulty] : 'Mix easy, medium, and hard questions.',
     'Rules:',
@@ -1741,15 +1766,19 @@ function balanceChoices(ev, topicName, items, label) {
  */
 function checkAnswers(ev, topicName, items, avoid, label, prefer, strong, deep) {
   const LET = 'ABCD';
+  // State and national questions (medium, hard) must also need real subject knowledge: the checker marks them.
+  const harder = function (it) { return it.difficulty === 'medium' || it.difficulty === 'hard'; };
+  const anyHarder = items.some(harder);
   const list = items.map(function (it, i) {
-    return (i + 1) + '. ' + it.stem + '\n' + it.choices.map(function (c, k) { return LET[k] + ') ' + c; }).join('\n');
+    return (i + 1) + '. ' + (harder(it) ? '(harder) ' : '') + it.stem + '\n' + it.choices.map(function (c, k) { return LET[k] + ') ' + c; }).join('\n');
   }).join('\n\n');
   const topic = (ev.topics || []).filter(function (t) { return t.name === topicName; })[0];
   const scope = objectiveList(topic).join('; ').slice(0, 2500);
   const prompt = [
     'Check these practice questions for the FBLA event "' + ev.name + '" (topic: ' + topicName + '). Solve each one yourself.',
     scope ? 'The topic’s official 2026–27 objectives: ' + scope : '',
-    'Reply with "answers": one letter per question, in order, and nothing else (for example "BDAC"). Write X instead of a letter when a question has a problem: no correct choice, two defensible choices, a wrong fact or calculation, unclear wording, a fact that changes from year to year' + (scope ? ', or it tests something outside the objectives above' : '') + '.',
+    'Reply with "answers": one letter per question, in order, and nothing else (for example "BDAC"). Write X instead of a letter when a question has a problem: no correct choice, two defensible choices, a wrong fact or calculation, unclear wording, a fact that changes from year to year' + (scope ? ', or it tests something outside the objectives above' : '') + '.' +
+      (anyHarder ? ' For questions marked (harder), also write X when someone who never studied this subject could pick the right choice by common sense alone or by ruling out obviously silly choices.' : ''),
     list,
   ].filter(String).join('\n\n');
   const schema = { type: 'OBJECT', properties: { answers: { type: 'STRING' } }, required: ['answers'] };
@@ -1896,15 +1925,16 @@ function nextCheckJob() {
   events.forEach(function (e) { byId[e.id] = e; });
   const first = priorityEvents(events);
   const all = String(prop('TOPUP_ALL', 'true')).toLowerCase() !== 'false';
-  const hardLast = String(prop('FILL_HARD_LAST', buildOn() ? 'false' : 'true')).toLowerCase() !== 'false';
+  const hardLast = String(prop('FILL_HARD_LAST', 'false')).toLowerCase() !== 'false';
   const rows = readAll('Questions');
   const deepPass = buildOn();
   const checked = {};
-  rows.forEach(function (r) { if (r.status === 'active') { const k = r.eventId + '|' + r.topic + '|' + diffOf(r); checked[k] = (checked[k] || 0) + 1; } });
+  rows.forEach(function (r) { if (r.status === 'active' && !olderStyle(r)) { const k = r.eventId + '|' + r.topic + '|' + diffOf(r); checked[k] = (checked[k] || 0) + 1; } });
   const groups = {};
   rows.forEach(function (r) {
     const e = byId[r.eventId];
     if (!r.id || !e || !e.topics.some(function (t) { return t.name === r.topic; })) return;
+    if (olderStyle(r)) return; // being replaced by State-level questions: no credits spent on it
     let kind = '';
     if (r.status === 'legacy' && String(r.source || '').indexOf('rejected') !== 0) kind = 'check';
     else if (r.status === 'retired' && !closedSource(r.source)) {
@@ -1915,7 +1945,7 @@ function nextCheckJob() {
     if (!kind) return;
     const d = diffOf(r);
     const k = r.eventId + '|' + r.topic + '|' + d;
-    if (kind !== 'deep' && (checked[k] || 0) >= perBucket(e)) return; // enough checked questions here already
+    if (kind !== 'deep' && (checked[k] || 0) >= perBucket(e, d)) return; // enough checked questions here already
     const gk = k + '|' + kind;
     if (!groups[gk]) groups[gk] = { e: e, topic: r.topic, d: d, kind: kind, rows: [], have: checked[k] || 0 };
     groups[gk].rows.push(r);
@@ -2043,18 +2073,89 @@ function retireReplaced() {
   const qs = readAll('Questions');
   const events = {};
   readEvents().forEach(function (e) { events[e.id] = e; });
+  const allProps = PropertiesService.getScriptProperties().getProperties();
+  const grows = {};
   const have = {};
-  qs.forEach(function (r) { if (r.status === 'active') { const k = r.eventId + '|' + r.topic + '|' + diffOf(r); have[k] = (have[k] || 0) + 1; } });
+  qs.forEach(function (r) { if (r.status === 'active' && !olderStyle(r)) { const k = r.eventId + '|' + r.topic + '|' + diffOf(r); have[k] = (have[k] || 0) + 1; } });
   const changes = {};
   const touched = {};
+  let older = 0;
   qs.forEach(function (r) {
-    if (r.status !== 'legacy') return;
     const e = events[r.eventId];
-    if (!e || (have[r.eventId + '|' + r.topic + '|' + diffOf(r)] || 0) >= perBucket(e)) { changes[r._row] = { status: 'retired', source: 'replaced' }; touched[r.eventId] = true; }
+    const n = have[r.eventId + '|' + r.topic + '|' + diffOf(r)] || 0;
+    if (r.status === 'legacy') {
+      if (!e || n >= perBucket(e, diffOf(r))) { changes[r._row] = { status: 'retired', source: 'replaced' }; touched[r.eventId] = true; }
+      return;
+    }
+    // An older-style question retires once its topic has as many State-level ones as the bank holds there.
+    if (r.status === 'active' && olderStyle(r)) {
+      if (!e) return;
+      if (!grows[e.id]) grows[e.id] = readGrow(e.id, allProps);
+      if (n >= bucketTarget(e, grows[e.id], r.topic, diffOf(r))) {
+        changes[r._row] = { status: 'retired', source: ('replaced (older style) | ' + (r.source || '')).slice(0, 200) };
+        touched[r.eventId] = true;
+        older++;
+      }
+    }
   });
   const n = updateRows(changes, Object.keys(touched));
-  if (n) console.log('Retired ' + n + ' old questions that checked ones have replaced.');
+  if (n) console.log('Retired ' + n + ' old questions that newer ones have replaced' + (older ? ' (' + older + ' in the older style)' : '') + '.');
   return n;
+}
+
+/* ====================== Flashcards ======================
+ * Made from checked questions, so they cost no AI credits: the question on the front (with its choices when the
+ * question can't be answered without them), the answer and why on the back. One card per idea: questions with the
+ * same answer, or mostly the same words, count once, so a deck isn't the same fact reworded. */
+const CARD_NEEDS_CHOICES = /\b(which|what|who) of the following\b|\bof these\b|\bfollowing (is|are|would|best|statements?|examples?|describes?)\b|\bEXCEPT\b|\bNOT\b|\bwhich (statement|choice|option|one)\b|\ball of the\b|\bLEAST\b/;
+function cardWordsAlike(a, b) {
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length < 3 || kb.length < 3) return false;
+  let both = 0;
+  ka.forEach(function (w) { if (b[w]) both++; });
+  return both / (ka.length + kb.length - both) >= 0.6;
+}
+function flashcards(eventId, topicName) {
+  const ev = readEvents().filter(function (e) { return e.id === eventId; })[0];
+  if (!ev) throw fail('not_found', 'That event isn’t available.');
+  if (topicName && !ev.topics.some(function (t) { return t.name === topicName; })) throw fail('not_found', 'That topic isn’t part of this event.');
+  const max = topicName ? num('FLASHCARDS_PER_TOPIC', 60) : num('FLASHCARDS_PER_TEST', 120);
+  const names = ev.topics.map(function (t) { return t.name; });
+  const pool = shuffled(eventQuestions(ev.id).filter(function (q) {
+    return q.status === 'active' && !q.flags && (topicName ? q.topic === topicName : names.indexOf(q.topic) >= 0) &&
+      Array.isArray(q.choices) && q.choices.length === 4 && q.answer >= 0 && q.answer <= 3;
+  })).sort(function (a, b) { return (olderStyle(a) ? 1 : 0) - (olderStyle(b) ? 1 : 0); }); // State-level questions first
+  // Take turns between topics so a whole-test deck covers all of them.
+  const byTopic = {};
+  pool.forEach(function (q) { (byTopic[q.topic] = byTopic[q.topic] || []).push(q); });
+  const order = [];
+  const lists = names.map(function (n) { return byTopic[n] || []; });
+  for (let i = 0; order.length < pool.length; i++) lists.forEach(function (l) { if (l[i]) order.push(l[i]); });
+  const answers = [];
+  const kept = [];
+  const words = [];
+  // Two short answers are the same idea when one contains the other ("Endorsement", "Celebrity endorsement").
+  const sameAnswer = function (x, y) {
+    if (x.topic !== y.topic) return false;
+    if (x.a === y.a) return true;
+    const short = x.a.split(' ').length <= 5 && y.a.split(' ').length <= 5;
+    return short && (x.a.length > 3 && y.a.length > 3) && ((' ' + x.a + ' ').indexOf(' ' + y.a + ' ') >= 0 || (' ' + y.a + ' ').indexOf(' ' + x.a + ' ') >= 0);
+  };
+  for (let i = 0; i < order.length && kept.length < max; i++) {
+    const q = order[i];
+    const a = String(q.choices[q.answer]);
+    const me = { topic: q.topic, a: norm(a) };
+    const w = stemWords(q.stem);
+    // Skipped questions still count as seen, so a rewording of one doesn't sneak in under a different answer.
+    const dup = answers.some(function (x) { return sameAnswer(x, me); }) || words.some(function (x) { return cardWordsAlike(x, w); });
+    answers.push(me);
+    words.push(w);
+    if (dup) continue;
+    const card = { id: q.id, topic: q.topic, difficulty: diffOf(q), front: q.stem, answer: a, explanation: q.explanation || '' };
+    if (CARD_NEEDS_CHOICES.test(q.stem) || /\b(both|neither)\b.*\band\b/i.test(a)) card.choices = q.choices;
+    kept.push(card);
+  }
+  return { eventId: ev.id, eventName: ev.name, topic: topicName, cards: kept, total: kept.length };
 }
 
 /* ====================== Study guides ====================== */
@@ -2136,6 +2237,7 @@ function adminOverview() {
   return {
     events: eventSummaries(events), flagged: flagged, target: num('BANK_TARGET', 24), usage: usageReport(), bank: bankProgress(narrow),
     build: buildOn(), checks: checksToday(), legacy: narrow.filter(function (r) { return r.status === 'legacy'; }).length,
+    older: narrow.filter(function (r) { return r.status === 'active' && olderStyle(r); }).length,
     models: aiProviders().indexOf('groq') >= 0 ? groqModels().map(function (m) { return { model: m, strong: groqStrong(groqModels()).indexOf(m) >= 0, spent: spentToday().indexOf(m) >= 0 }; }) : [],
     providers: aiProviders().map(function (p, i) {
       return {
@@ -3126,11 +3228,17 @@ function autoLoad(id, name, run, note) {
   }
 }
 
-/** How many questions each topic should hold at each difficulty: enough for a 100-question full test. */
-function perBucket(e) {
+/**
+ * How many questions each topic should hold at a difficulty: enough for a 100-question full test. With d, sized for
+ * the biggest share a regional or State test takes of it (BANK_SHARE): an SLC test is over half medium questions.
+ */
+const BANK_SHARE = { easy: 0.35, medium: 0.55, hard: 0.35 };
+function perBucket(e, d) {
   const t = Number(cfg('BANK_TARGET', 24)) > 0 ? Number(cfg('BANK_TARGET', 24)) : 24;
   const mult = buildOn() ? (Number(cfg('BUILD_MULTIPLIER', 2)) > 0 ? Number(cfg('BUILD_MULTIPLIER', 2)) : 2) : 1;
-  return Math.ceil(Math.max(t, Math.ceil(110 / Math.max(1, e.topics.length))) * mult / 3);
+  const base = Math.ceil(Math.max(t, Math.ceil(110 / Math.max(1, e.topics.length))) * mult / 3);
+  if (!d || !BANK_SHARE[d]) return base;
+  return Math.max(base, Math.ceil(Math.ceil(110 / Math.max(1, e.topics.length)) * BANK_SHARE[d] * mult));
 }
 
 /**
@@ -3142,10 +3250,11 @@ function perBucket(e) {
 function nextBucket() {
   const events = readEvents();
   // Unchecked questions count too: the timer checks them rather than writing replacements.
+  // Older-style medium and hard questions don't count: the timer writes State-level ones to replace them.
   const allRows = readAll('Questions', 10);
-  const objCol = readColumn('Questions', 'objective');
-  allRows.forEach(function (r, i) { r.objective = objCol[i] || ''; });
-  const qs = allRows.filter(function (r) { return r.status === 'active' || r.status === 'legacy'; });
+  const objCol = readColumn('Questions', 'objective'), madeCol = readColumn('Questions', 'created');
+  allRows.forEach(function (r, i) { r.objective = objCol[i] || ''; r.created = madeCol[i] || ''; });
+  const qs = allRows.filter(function (r) { return (r.status === 'active' || r.status === 'legacy') && !olderStyle(r); });
   const counts = {};
   const covered = {};
   qs.forEach(function (q) {
@@ -3154,8 +3263,8 @@ function nextBucket() {
   });
   const first = priorityEvents(events);
   const all = String(prop('TOPUP_ALL', 'true')).toLowerCase() !== 'false';
-  // RCE needs easy and medium most, so those come first for every test; hard (NLC) questions follow.
-  const hardLast = String(prop('FILL_HARD_LAST', buildOn() ? 'false' : 'true')).toLowerCase() !== 'false';
+  // RCE is over, so hard questions (a third of an SLC test) fill alongside the rest unless FILL_HARD_LAST is "true".
+  const hardLast = String(prop('FILL_HARD_LAST', 'false')).toLowerCase() !== 'false';
   const allProps = PropertiesService.getScriptProperties().getProperties();
   let best = null;
   events.forEach(function (e) {
@@ -3171,7 +3280,7 @@ function nextBucket() {
       ['easy', 'medium', 'hard'].forEach(function (d) {
         const n = have[d];
         if (n >= want[d]) return;
-        const grown = n >= per; // the base bank is full; members used it up
+        const grown = n >= perBucket(e, d); // the base bank is full; members used it up
         const rank = grown ? 0 : baseRank;
         if (rank === 1 && !all) return;
         const tier = hardLast && d === 'hard' && !grown ? 1 : 0;
@@ -3184,7 +3293,7 @@ function nextBucket() {
       // State (medium) level aimed at the objectives that have none yet (the writer picks the least covered).
       const objs = objectiveList(t);
       const uncovered = objs.filter(function (o) { return !covered[e.id + '|' + t.name + '|' + o]; }).length;
-      if (uncovered && have.medium >= want.medium && have.medium < growCap(e)) {
+      if (uncovered && have.medium >= want.medium && have.medium < growCap(e, 'medium')) {
         const rank = baseRank;
         if (rank === 1 && !all) return;
         const fill = (objs.length - uncovered) / objs.length;
@@ -3210,21 +3319,21 @@ function tokensToday(label) {
 /** Every question's event, topic, difficulty, flags and status, without the big text columns. */
 function questionIndex() {
   const base = readAll('Questions', 4); // id, eventId, topic, difficulty
-  const flags = readColumn('Questions', 'flags'), status = readColumn('Questions', 'status');
-  base.forEach(function (r, i) { r.flags = flags[i]; r.status = status[i]; });
+  const flags = readColumn('Questions', 'flags'), status = readColumn('Questions', 'status'), made = readColumn('Questions', 'created');
+  base.forEach(function (r, i) { r.flags = flags[i]; r.status = status[i]; r.created = made[i]; });
   return base;
 }
 function bankProgress(index) {
   const events = readEvents().filter(function (e) { return e.topics.length; });
-  const qs = (index || questionIndex()).filter(function (r) { return r.status === 'active'; });
+  const qs = (index || questionIndex()).filter(function (r) { return r.status === 'active' && !olderStyle(r); });
   const counts = {};
   qs.forEach(function (q) { const k = q.eventId + '|' + q.topic + '|' + diffOf(q); counts[k] = (counts[k] || 0) + 1; });
   let have = 0, want = 0, ready = 0;
   events.forEach(function (e) {
-    const per = perBucket(e);
     let full = true;
     e.topics.forEach(function (t) {
       ['easy', 'medium', 'hard'].forEach(function (d) {
+        const per = perBucket(e, d);
         const n = counts[e.id + '|' + t.name + '|' + d] || 0;
         have += Math.min(n, per); want += per;
         if (n < per) full = false;
@@ -3244,6 +3353,8 @@ function setup() {
   const old = retireOldQuestions(false);
   cacheDrop([].concat.apply([], allEventIds().map(function (id) { return ['qs:' + id, 'qn:' + id]; }))); // setup can change many questions
   if (old.pulled || old.legacy) console.log('Pulled ' + old.pulled + ' old questions whose answer was the longest choice. ' + old.legacy + ' other old questions stay only until checked ones replace them (or run retireAllOldQuestions to drop them now).');
+  styleSince();
+  console.log('Questions are now written in the harder, more specific State-level style. Older medium and hard questions stay in use until each topic has a full set of new ones.');
   const cleaned = cleanForeignText();
   if (cleaned) console.log('Removed ' + cleaned + ' saved items that were in another language. They’ll be rewritten in English.');
   const judging = seedJudging();

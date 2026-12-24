@@ -1,6 +1,6 @@
 import { API_URL, DEMO } from './config';
 import { demoCall } from './demo';
-import type { AdminOverview, Criterion, Scenario, Dashboard, JudgeEvent, JudgeEventDetail, Level, Mode, PresentResult, ReadinessRow, Results, StartRes, StudyNotes, Topic, Transcript } from '../types';
+import type { AdminOverview, Criterion, Scenario, Dashboard, FlashDeck, JudgeEvent, JudgeEventDetail, Level, Mode, PresentResult, ReadinessRow, Results, StartRes, StudyNotes, Topic, Transcript } from '../types';
 
 export class ApiError extends Error {
   code: string;
@@ -56,6 +56,7 @@ export const api = {
   dashboard: () => call<Dashboard>('dashboard'),
   start: (eventId: string, mode: Mode, level: Level, topic?: string) => call<StartRes>('start', { eventId, mode, level, topic }),
   notes: (eventId: string, topic: string, regenerate = false) => call<StudyNotes>('notes', { eventId, topic, regenerate }),
+  flashcards: (eventId: string, topic?: string) => call<FlashDeck>('flashcards', { eventId, topic: topic || '' }),
   submit: (sessionId: string, answers: Record<string, number>, seconds: number) =>
     call<Results>('submit', { sessionId, answers, seconds }),
   results: (sessionId: string) => call<Results>('results', { sessionId }),

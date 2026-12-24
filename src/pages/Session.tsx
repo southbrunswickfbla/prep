@@ -28,7 +28,8 @@ const REASONS = [
   'Something else',
 ];
 
-function Report({ q }: { q: Question }) {
+/** Lets a member report a wrong or confusing question (used on tests and flashcards). */
+export function Report({ q }: { q: Pick<Question, 'id'> }) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState(REASONS[0]);
   const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');

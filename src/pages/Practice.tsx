@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useData } from '../lib/data';
 import { api, errorText } from '../lib/api';
+import { prefetch, whenIdle } from '../lib/cache';
 import { eventMastery, LEVEL_LABEL, LEVELS, savedLevel, saveLevel, topicMastery } from '../lib/format';
 import { CONNECT_URL, STUDY_LABEL, STUDY_LINKS } from '../data/studyLinks';
 import { Bar, btn, External, Loading, Notice, PageHead } from '../components/Layout';
@@ -97,6 +98,11 @@ export function EventDetail() {
     catch (e) { setStartError(errorText(e)); setStarting(''); }
   }
 
+  useEffect(() => {
+    if (!eventId) return;
+    whenIdle(() => { prefetch('cards.' + eventId + '.', () => api.flashcards(eventId)); void import('./Flashcards'); });
+  }, [eventId]);
+
   // Links like /practice/accounting?go=weak start right away.
   useEffect(() => {
     const go = params.get('go');
@@ -149,6 +155,10 @@ export function EventDetail() {
                     <button className={btn.quiet} disabled={!!starting || m.disabled} onClick={() => start(m.mode)}>{starting === m.mode ? 'Starting…' : 'Start'}</button>
                   </li>
                 ))}
+                <li className="flex items-center justify-between gap-3 py-3">
+                  <span className="font-semibold text-ink">Flashcards</span>
+                  <Link to={`/cards/${event.id}`} className={btn.quiet}>Open</Link>
+                </li>
               </ul>
               {bests.length > 0 && (
                 <div className="mt-3 flex flex-wrap gap-1.5">
@@ -180,6 +190,7 @@ export function EventDetail() {
                     <div className="mt-2 flex items-center gap-4">
                       <div className="flex-1"><Bar pct={m.pct} /></div>
                       <Link to={`/study/${event.id}/${encodeURIComponent(t.name)}`} className="text-[13px] font-semibold text-blue hover:underline">Study</Link>
+                      <Link to={`/cards/${event.id}/${encodeURIComponent(t.name)}`} className="text-[13px] font-semibold text-blue hover:underline">Cards</Link>
                       <button className="text-[13px] font-semibold text-blue hover:underline disabled:opacity-40" disabled={!!starting} onClick={() => start('drill', t.name)}>
                         {starting === 'drill' + t.name ? 'Starting…' : 'Drill'}
                       </button>

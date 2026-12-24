@@ -3,7 +3,7 @@
  * so the site can be previewed before the Apps Script backend is connected.
  * It follows the same rules as the real backend (Code.gs).
  */
-import type { AdminOverview, Best, Dashboard, EventSummary, JudgeEvent, JudgeEventDetail, Level, Mode, PresentResult, Question, Results, SessionRow, StartRes, StudyNotes, Topic } from '../types';
+import type { AdminOverview, Best, Dashboard, EventSummary, FlashDeck, Flashcard, JudgeEvent, JudgeEventDetail, Level, Mode, PresentResult, Question, Results, SessionRow, StartRes, StudyNotes, Topic } from '../types';
 
 type Q = { id: string; eventId: string; topic: string; stem: string; choices: string[]; answer: number; explanation: string };
 type Ev = { id: string; name: string; category: string; topics: Topic[] };
@@ -201,6 +201,20 @@ export async function demoCall(action: string, p: Record<string, unknown>): Prom
       const qs = BANK.filter((q) => q.topic === t).slice(0, 4);
       const content = `## Key ideas\n${qs.map((q) => `- ${q.explanation}`).join('\n')}\n\n## Terms to know\n${qs.map((q) => `- **${q.choices[q.answer]}**: the answer to “${q.stem}”`).join('\n')}\n\n## Test traps\n- Read every choice before answering. Two choices are often close.\n- Watch for words like “not” and “best” in the question.`;
       return { content, updated: new Date().toISOString() } satisfies StudyNotes;
+    }
+    case 'flashcards': {
+      const e = EVENTS.find((x) => x.id === p.eventId);
+      if (!e) throw new Error('That event isn’t available.');
+      const topic = String(p.topic || '');
+      const lists = e.topics.filter((t) => !topic || t.name === topic).map((t) => BANK.filter((q) => q.eventId === e.id && q.topic === t.name));
+      const cards: Flashcard[] = [];
+      for (let i = 0; lists.some((l) => l[i]); i++) lists.forEach((l) => {
+        const q = l[i];
+        if (!q) return;
+        const needs = /\b(which|what) of (these|the following)\b|\bEXCEPT\b|\bNOT\b|\bstrongest\b/i.test(q.stem);
+        cards.push({ id: q.id, topic: q.topic, difficulty: 'easy', front: q.stem, answer: q.choices[q.answer], explanation: q.explanation, ...(needs ? { choices: q.choices } : {}) });
+      });
+      return { eventId: e.id, eventName: e.name, topic, cards, total: cards.length } satisfies FlashDeck;
     }
     case 'readiness': return [];
     case 'presentEvents': return JUDGE.map((j) => judgeSummary(j));
